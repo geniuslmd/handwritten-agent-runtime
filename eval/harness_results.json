@@ -1,0 +1,1153 @@
+{
+  "model": "ollama/qwen2.5:3b-instruct",
+  "created_at": "2026-12-09T07:48:23.526381+00:00",
+  "runs_per_task": 3,
+  "tasks": {
+    "calc-1": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": null,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '123 * 45 + 6'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['5541']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '123 * 45 + 6'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['5541']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '123 * 45 + 6'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['5541']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        }
+      ]
+    },
+    "calc-2": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": null,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '(17 + 25) * 3 - 8'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['118']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '(17 + 25) * 3 - 8'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['118']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '(17 + 25) * 3 - 8'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['118']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        }
+      ]
+    },
+    "calc-3": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": null,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': 'sqrt(144) + 27'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['39']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': 'sqrt(144) + 27'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['39']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': 'sqrt(144) + 27'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['39']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        }
+      ]
+    },
+    "convert-1": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": null,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'to_unit': 'mi', 'value': 10, 'from_unit': 'km'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['6.21']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'to_unit': 'mi', 'value': 10, 'from_unit': 'km'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['6.21']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'value': 10, 'from_unit': 'km', 'to_unit': 'mi'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['6.21']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        }
+      ]
+    },
+    "convert-2": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": null,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'from_unit': 'F', 'to_unit': 'C', 'value': 100}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['37.7']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'from_unit': 'F', 'to_unit': 'C', 'value': 100}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['37.7']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'value': 100, 'from_unit': 'F', 'to_unit': 'C'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['37.7']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        }
+      ]
+    },
+    "kb-1": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": 1.0,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool kb_search called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['stop']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool kb_search called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['stop']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool kb_search called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['stop']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        }
+      ]
+    },
+    "kb-2": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": 1.0,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool kb_search called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['eval']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool kb_search called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['eval']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool kb_search called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['eval']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        }
+      ]
+    },
+    "chain-1": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": 1.0,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '12 * (3 + 4)'}",
+              "data": {}
+            },
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'value': 5, 'from_unit': 'km', 'to_unit': 'mi'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['84']",
+              "data": {}
+            },
+            {
+              "grader": "answer_numeric",
+              "passed": true,
+              "reason": "answer contains 3.10686, within 0.01 of 3.11",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (1/1 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 1,
+                "grounded": 1
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '12 * (3 + 4)'}",
+              "data": {}
+            },
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'value': 5, 'from_unit': 'km', 'to_unit': 'mi'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['84']",
+              "data": {}
+            },
+            {
+              "grader": "answer_numeric",
+              "passed": true,
+              "reason": "answer contains 3.10686, within 0.01 of 3.11",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (1/1 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 1,
+                "grounded": 1
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called with matching args {'expression': '12 * (3 + 4)'}",
+              "data": {}
+            },
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called with matching args {'value': 5, 'from_unit': 'km', 'to_unit': 'mi'}",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['84']",
+              "data": {}
+            },
+            {
+              "grader": "answer_numeric",
+              "passed": true,
+              "reason": "answer contains 3.106855, within 0.01 of 3.11",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (1/1 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 1,
+                "grounded": 1
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        }
+      ]
+    },
+    "chain-2": {
+      "pass_rate": 0.6666666666666666,
+      "passed": 2,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": 1.0,
+      "failure_reasons": [
+        "answer_contains: answer is missing term(s): ['9.32']"
+      ],
+      "runs": [
+        {
+          "run": 1,
+          "passed": false,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": false,
+              "reason": "answer is missing term(s): ['9.32']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 2,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['9.32']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 3,
+          "grades": [
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool unit_convert called 1 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "tool_called",
+              "passed": true,
+              "reason": "tool calculator called 2 time(s)",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['9.32']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            },
+            {
+              "grader": "grounding_rate",
+              "passed": true,
+              "reason": "grounding rate 1.00 (0/0 claims) >= min_rate 0.8",
+              "data": {
+                "rate": 1.0,
+                "total": 0,
+                "grounded": 0
+              }
+            }
+          ],
+          "note": "",
+          "grounding_rate": 1.0
+        }
+      ]
+    },
+    "no-tool": {
+      "pass_rate": 1.0,
+      "passed": 3,
+      "graded": 3,
+      "infra": 0,
+      "grounding_rate": null,
+      "failure_reasons": [],
+      "runs": [
+        {
+          "run": 1,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 1,
+          "grades": [
+            {
+              "grader": "no_tool_calls",
+              "passed": true,
+              "reason": "no tools called",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['paris']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 2,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 1,
+          "grades": [
+            {
+              "grader": "no_tool_calls",
+              "passed": true,
+              "reason": "no tools called",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['paris']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        },
+        {
+          "run": 3,
+          "passed": true,
+          "infra_error": false,
+          "stop_reason": "final_answer",
+          "steps": 1,
+          "grades": [
+            {
+              "grader": "no_tool_calls",
+              "passed": true,
+              "reason": "no tools called",
+              "data": {}
+            },
+            {
+              "grader": "answer_contains",
+              "passed": true,
+              "reason": "answer contains ['paris']",
+              "data": {}
+            },
+            {
+              "grader": "stop_reason",
+              "passed": true,
+              "reason": "stop_reason is final_answer",
+              "data": {}
+            }
+          ],
+          "note": "",
+          "grounding_rate": null
+        }
+      ]
+    }
+  }
+}

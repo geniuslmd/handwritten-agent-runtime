@@ -1,0 +1,5 @@
+Project Ares - approved budget
+hardware: 1800 USD
+software licenses: 900 USD
+contractor: 1500 USD
+Total budget: 4200 USD

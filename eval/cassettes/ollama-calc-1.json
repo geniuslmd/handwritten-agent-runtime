@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 123 * 45 + 6? Use the calculator tool."
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "kb_search",
+            "description": "Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "top_k": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "ollama-0",
+            "name": "calculator",
+            "arguments": {
+              "expression": "123 * 45 + 6"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "What is 123 * 45 + 6? Use the calculator tool."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "ollama-0",
+                "name": "calculator",
+                "arguments": {
+                  "expression": "123 * 45 + 6"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "5541",
+            "tool_call_id": "ollama-0"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "kb_search",
+            "description": "Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "top_k": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "The result of the calculation 123 * 45 + 6 is 5541.",
+        "tool_calls": []
+      }
+    }
+  ]
+}
