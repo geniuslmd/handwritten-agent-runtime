@@ -81,13 +81,10 @@ Design rules that have not changed:
 
 from __future__ import annotations
 
-import concurrent.futures
-import json
-import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Iterator, Optional
 
 from .checkpoint import (
     CHECKPOINT_VERSION,
@@ -97,6 +94,7 @@ from .checkpoint import (
     write_checkpoint_file,
 )
 from .context import ContextPolicy, TokenBudgetContextPolicy, estimate_tokens
+from .execution import ApprovalCallback, ToolExecutor
 from .grounding import (
     AnswerQualityReport,
     CoverageReport,
@@ -111,6 +109,7 @@ from .messages import Message, Model, ModelResponse, ToolCall
 from .registry import Tool, ToolRegistry
 from .trace import RunEvent, TraceEvent, format_trace, trace_to_json
 from .validation import EnumExtractor, resolve_enum_bindings, validate_output
+
 
 @dataclass
 class Usage:
@@ -199,56 +198,88 @@ class RunResult:
         return trace_to_json(self.trace, indent=indent)
 
 
-# --------------------------------------------------------------------------
-# The loop
-# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RunOptions:
+    """Per-run options shared by :meth:`Agent.run`, :meth:`Agent.resume`
+    and their streaming twins.
 
-ApprovalCallback = Callable[[ToolCall], bool]
+    Pass an instance as ``options=``, or pass any field as a keyword
+    argument (``agent.run(q, grounding="warn")``); keywords override
+    the fields of ``options``.
 
-
-class _ToolWorker:
-    """One tool call running on its own daemon thread.
-
-    Python threads cannot be cancelled, so the runtime keeps a handle on
-    the worker to report what eventually happened to it.
+    - ``output_schema`` — validate the final answer as JSON against a
+      schema-lite (see :mod:`handwritten_agent_runtime.validation`).
+    - ``grounding`` — "off" (default), "warn" (check the final
+      answer's claims against the tool results and record the report)
+      or "retry" (additionally feed ungrounded claims back once and
+      let the model rewrite its answer).
+    - ``grounding_config`` — vocabulary and aliases for the check.
+    - ``enum_bindings`` — maps dynamic-enum names in ``output_schema``
+      to extractor functions over the run's tool-result texts.
+    - ``required_points`` — a list of points the final answer must
+      cover, or a callable deriving them from the run's tool-result
+      texts; enables the coverage check (recorded whenever given;
+      omissions are fed back only in grounding ``retry`` mode).
+    - ``max_tokens_est`` — stop as ``budget_exceeded`` once the
+      estimated token total crosses it before a model call.
+    - ``max_duration_s`` — wall-clock budget for this call: once it
+      has elapsed, the run stops as ``budget_exceeded`` before its
+      next model call (an in-flight model or tool call is not
+      interrupted).
     """
 
-    def __init__(self, tool: Tool, arguments: dict[str, Any]) -> None:
-        self.tool = tool
-        self.arguments = arguments
-        self.done = threading.Event()
-        self.value: Any = None
-        self.error: Optional[BaseException] = None
+    output_schema: Optional[dict[str, Any]] = None
+    grounding: str = "off"
+    grounding_config: Optional[GroundingConfig] = None
+    enum_bindings: Optional[dict[str, EnumExtractor]] = None
+    required_points: RequiredPoints = None
+    max_tokens_est: Optional[int] = None
+    max_duration_s: Optional[float] = None
 
-    def run(self) -> None:
-        try:
-            self.value = self.tool.func(**self.arguments)
-        except BaseException as exc:  # reported, never re-raised here
-            self.error = exc
-        finally:
-            self.done.set()
-
-    def status(self) -> str:
-        if not self.done.is_set():
-            return "is still running"
-        if self.error is not None:
-            return (
-                "finished late with an error "
-                f"({type(self.error).__name__}: {self.error})"
+    def __post_init__(self) -> None:
+        if self.grounding not in ("off", "warn", "retry"):
+            raise ValueError(
+                f"grounding must be 'off', 'warn' or 'retry', got {self.grounding!r}"
             )
-        text = self.value if isinstance(self.value, str) else repr(self.value)
-        return f"finished late; its result was: {text[:200]}"
+        if self.max_duration_s is not None and not self.max_duration_s > 0:
+            raise ValueError("max_duration_s must be > 0")
+
+    @classmethod
+    def merge(
+        cls, options: Optional["RunOptions"], overrides: dict[str, Any]
+    ) -> "RunOptions":
+        """``options`` (or the defaults) with ``overrides`` applied.
+
+        An unknown keyword raises ``TypeError``, like any misspelled
+        keyword argument would.
+        """
+        return replace(options or cls(), **overrides)
 
 
-class _ToolTimeout(Exception):
-    def __init__(self, call: _ToolWorker, timeout_s: float) -> None:
-        super().__init__(f"timed out after {timeout_s}s")
-        self.call = call
-        self.timeout_s = timeout_s
+@dataclass
+class _RunState:
+    """Mutable state of one drive of the loop (a run or a resume)."""
 
+    messages: list[Message]
+    trace: list[TraceEvent]
+    usage: Usage
+    opts: RunOptions
+    started: float = field(default_factory=time.perf_counter)
+    validation_failures: int = 0
+    grounding_retried: bool = False
+    grounding_report: Optional[GroundingReport] = None
+    coverage_report: Optional[CoverageReport] = None
 
-def _call_key(name: str, arguments: dict[str, Any]) -> str:
-    return name + ":" + json.dumps(arguments, sort_keys=True, default=str)
+    def __post_init__(self) -> None:
+        self.duration_base = self.usage.duration_ms
+
+    def elapsed_s(self) -> float:
+        return time.perf_counter() - self.started
+
+    def stamp_duration(self) -> None:
+        self.usage.duration_ms = round(
+            self.duration_base + self.elapsed_s() * 1000, 2
+        )
 
 
 class Agent:
@@ -260,7 +291,7 @@ class Agent:
     *and* ``checkpoint_path`` is set, the run instead pauses: it stops
     with ``stop_reason == "awaiting_approval"``, writes a checkpoint, and
     waits for :meth:`resume` to supply the decisions. Without either,
-    approval-required calls are denied (the v1 behaviour).
+    approval-required calls are denied.
 
     Timeout semantics: each tool call runs on its own daemon thread and
     is awaited for the tool's ``timeout_s`` (default ``tool_timeout_s``).
@@ -292,21 +323,46 @@ class Agent:
         self.model = model
         self.registry = registry
         self.max_steps = max_steps
-        self.tool_timeout_s = tool_timeout_s
-        self.approval_callback = approval_callback
         self.context_policy = context_policy
-        self.max_tool_result_chars = max_tool_result_chars
         self.model_retries = model_retries
         self.retry_backoff_s = retry_backoff_s
         self.checkpoint_path = (
             str(checkpoint_path) if checkpoint_path is not None else None
         )
         self.output_validation_retries = output_validation_retries
+        self._executor = ToolExecutor(
+            registry,
+            tool_timeout_s=tool_timeout_s,
+            approval_callback=approval_callback,
+            max_tool_result_chars=max_tool_result_chars,
+        )
         self._pending_retry_events: list[RunEvent] = []
-        self._durations: dict[tuple[int, str], float] = {}
-        # Timed-out calls to non-read-only tools, by (tool, arguments).
-        self._abandoned: dict[str, _ToolWorker] = {}
-        self._abandoned_lock = threading.Lock()
+
+    # Tool-execution settings live on the executor; these keep them
+    # readable and assignable on the agent.
+    @property
+    def tool_timeout_s(self) -> float:
+        return self._executor.tool_timeout_s
+
+    @tool_timeout_s.setter
+    def tool_timeout_s(self, value: float) -> None:
+        self._executor.tool_timeout_s = value
+
+    @property
+    def approval_callback(self) -> Optional[ApprovalCallback]:
+        return self._executor.approval_callback
+
+    @approval_callback.setter
+    def approval_callback(self, value: Optional[ApprovalCallback]) -> None:
+        self._executor.approval_callback = value
+
+    @property
+    def max_tool_result_chars(self) -> int:
+        return self._executor.max_tool_result_chars
+
+    @max_tool_result_chars.setter
+    def max_tool_result_chars(self, value: int) -> None:
+        self._executor.max_tool_result_chars = value
 
     # -- public API --------------------------------------------------------
 
@@ -315,90 +371,30 @@ class Agent:
         user_text: str,
         system_prompt: Optional[str] = None,
         on_event: Optional[Callable[[RunEvent], None]] = None,
-        output_schema: Optional[dict[str, Any]] = None,
-        grounding: str = "off",
-        grounding_config: Optional[GroundingConfig] = None,
-        enum_bindings: Optional[dict[str, EnumExtractor]] = None,
-        required_points: RequiredPoints = None,
-        max_tokens_est: Optional[int] = None,
-        max_duration_s: Optional[float] = None,
+        options: Optional[RunOptions] = None,
+        **overrides: Any,
     ) -> RunResult:
         """Run to completion. Built on top of :meth:`run_events`.
 
-        ``grounding`` is "off" (default), "warn" (check the final
-        answer's claims against the tool results and record the
-        report) or "retry" (additionally feed ungrounded claims back
-        once and let the model rewrite its answer). ``enum_bindings``
-        maps dynamic-enum names in ``output_schema`` to extractor
-        functions over the run's tool-result texts.
-        ``required_points`` — a list of points the final answer must
-        cover, or a callable deriving them from the run's tool-result
-        texts — enables the coverage check (recorded whenever given;
-        omissions are fed back only in grounding ``retry`` mode).
-        ``max_tokens_est`` stops the run as ``budget_exceeded`` once
-        the estimated token total crosses it before a model call.
-        ``max_duration_s`` is a wall-clock budget for this call: once
-        it has elapsed, the run stops as ``budget_exceeded`` before
-        its next model call (an in-flight model or tool call is not
-        interrupted).
+        Per-run options (output schema, grounding, coverage, budgets)
+        are described on :class:`RunOptions`; pass them as ``options=``
+        or as keyword arguments.
         """
-        result: Optional[RunResult] = None
-        for event in self.run_events(
-            user_text,
-            system_prompt,
-            output_schema=output_schema,
-            grounding=grounding,
-            grounding_config=grounding_config,
-            enum_bindings=enum_bindings,
-            required_points=required_points,
-            max_tokens_est=max_tokens_est,
-            max_duration_s=max_duration_s,
-        ):
-            if on_event is not None:
-                on_event(event)
-            if event.result is not None:
-                result = event.result
-        assert result is not None  # run_events always ends with run_stopped
-        return result
+        return _collect(
+            self.run_events(user_text, system_prompt, options, **overrides),
+            on_event,
+        )
 
     def run_events(
         self,
         user_text: str,
         system_prompt: Optional[str] = None,
-        output_schema: Optional[dict[str, Any]] = None,
-        grounding: str = "off",
-        grounding_config: Optional[GroundingConfig] = None,
-        enum_bindings: Optional[dict[str, EnumExtractor]] = None,
-        required_points: RequiredPoints = None,
-        max_tokens_est: Optional[int] = None,
-        max_duration_s: Optional[float] = None,
+        options: Optional[RunOptions] = None,
+        **overrides: Any,
     ) -> Iterator[RunEvent]:
         """Run the loop, yielding structured events as they happen."""
-        if grounding not in ("off", "warn", "retry"):
-            raise ValueError(
-                f"grounding must be 'off', 'warn' or 'retry', got {grounding!r}"
-            )
-        messages: list[Message] = []
-        if system_prompt:
-            messages.append(Message(role="system", content=system_prompt))
-        messages.append(Message(role="user", content=user_text))
-        trace: list[TraceEvent] = []
-
-        yield RunEvent("run_started", detail=user_text)
-        yield from self._drive(
-            messages,
-            trace,
-            start_step=1,
-            max_steps=self.max_steps,
-            output_schema=output_schema,
-            grounding=grounding,
-            grounding_config=grounding_config,
-            enum_bindings=enum_bindings,
-            required_points=required_points,
-            max_tokens_est=max_tokens_est,
-            usage=Usage(),
-            max_duration_s=max_duration_s,
-        )
+        opts = RunOptions.merge(options, overrides)
+        return self._run_events(user_text, system_prompt, opts)
 
     def resume(
         self,
@@ -406,13 +402,8 @@ class Agent:
         approval_decisions: Optional[dict[str, bool]] = None,
         extra_steps: int = 0,
         on_event: Optional[Callable[[RunEvent], None]] = None,
-        output_schema: Optional[dict[str, Any]] = None,
-        grounding: str = "off",
-        grounding_config: Optional[GroundingConfig] = None,
-        enum_bindings: Optional[dict[str, EnumExtractor]] = None,
-        required_points: RequiredPoints = None,
-        max_tokens_est: Optional[int] = None,
-        max_duration_s: Optional[float] = None,
+        options: Optional[RunOptions] = None,
+        **overrides: Any,
     ) -> RunResult:
         """Continue a checkpointed run. Built on :meth:`resume_events`.
 
@@ -424,43 +415,24 @@ class Agent:
         decisions dict cannot approve calls nobody looked at. ``extra_steps``
         extends the step budget beyond what the original run consumed;
         when 0, this agent's own ``max_steps`` is granted as the
-        additional allowance. ``required_points`` and
-        ``max_tokens_est`` behave as in :meth:`run`; the token budget
-        is compared against the run's accumulated usage, which the
-        checkpoint carries over.
+        additional allowance. Options behave as in :meth:`run`; the
+        token budget is compared against the run's accumulated usage,
+        which the checkpoint carries over.
         """
-        result: Optional[RunResult] = None
-        for event in self.resume_events(
-            checkpoint_path,
-            approval_decisions=approval_decisions,
-            extra_steps=extra_steps,
-            output_schema=output_schema,
-            grounding=grounding,
-            grounding_config=grounding_config,
-            enum_bindings=enum_bindings,
-            required_points=required_points,
-            max_tokens_est=max_tokens_est,
-            max_duration_s=max_duration_s,
-        ):
-            if on_event is not None:
-                on_event(event)
-            if event.result is not None:
-                result = event.result
-        assert result is not None
-        return result
+        return _collect(
+            self.resume_events(
+                checkpoint_path, approval_decisions, extra_steps, options, **overrides
+            ),
+            on_event,
+        )
 
     def resume_events(
         self,
         checkpoint_path: str | Path,
         approval_decisions: Optional[dict[str, bool]] = None,
         extra_steps: int = 0,
-        output_schema: Optional[dict[str, Any]] = None,
-        grounding: str = "off",
-        grounding_config: Optional[GroundingConfig] = None,
-        enum_bindings: Optional[dict[str, EnumExtractor]] = None,
-        required_points: RequiredPoints = None,
-        max_tokens_est: Optional[int] = None,
-        max_duration_s: Optional[float] = None,
+        options: Optional[RunOptions] = None,
+        **overrides: Any,
     ) -> Iterator[RunEvent]:
         """Continue a checkpointed run, yielding events.
 
@@ -470,15 +442,34 @@ class Agent:
         not cover all of them, the run pauses again (rewriting the
         checkpoint) without executing anything.
         """
-        if grounding not in ("off", "warn", "retry"):
-            raise ValueError(
-                f"grounding must be 'off', 'warn' or 'retry', got {grounding!r}"
-            )
+        opts = RunOptions.merge(options, overrides)
+        return self._resume_events(
+            checkpoint_path, dict(approval_decisions or {}), extra_steps, opts
+        )
+
+    # -- the loop itself -----------------------------------------------------
+
+    def _run_events(
+        self, user_text: str, system_prompt: Optional[str], opts: RunOptions
+    ) -> Iterator[RunEvent]:
+        messages: list[Message] = []
+        if system_prompt:
+            messages.append(Message(role="system", content=system_prompt))
+        messages.append(Message(role="user", content=user_text))
+        run = _RunState(messages=messages, trace=[], usage=Usage(), opts=opts)
+        yield RunEvent("run_started", detail=user_text)
+        yield from self._drive(run, start_step=1, max_steps=self.max_steps)
+
+    def _resume_events(
+        self,
+        checkpoint_path: str | Path,
+        decisions: dict[str, bool],
+        extra_steps: int,
+        opts: RunOptions,
+    ) -> Iterator[RunEvent]:
         data = load_checkpoint(checkpoint_path)
         # Continued pauses/exhaustion rewrite the same file.
         self.checkpoint_path = str(checkpoint_path)
-        messages = [Message.from_dict(d) for d in data["messages"]]
-        trace = [TraceEvent.from_span(s) for s in data["trace"]]
         pending = [
             ToolCall(
                 id=c["id"], name=c["name"], arguments=c.get("arguments", {})
@@ -488,11 +479,14 @@ class Agent:
         steps_used = int(data["steps_used"])
         pending_step = int(data.get("pending_step") or steps_used)
         allowance = extra_steps if extra_steps > 0 else self.max_steps
-        budget = steps_used + allowance
         # Usage accumulates across segments; older checkpoints have none.
-        usage = Usage.from_dict(data.get("usage") or {})
+        run = _RunState(
+            messages=[Message.from_dict(d) for d in data["messages"]],
+            trace=[TraceEvent.from_span(s) for s in data["trace"]],
+            usage=Usage.from_dict(data.get("usage") or {}),
+            opts=opts,
+        )
 
-        decisions = dict(approval_decisions or {})
         unknown = sorted(set(decisions) - {c.id for c in pending})
         if unknown:
             raise ValueError(
@@ -516,7 +510,7 @@ class Agent:
                 and c.id not in decisions
             ]
             if missing:
-                trace.append(
+                run.trace.append(
                     TraceEvent(
                         "approval",
                         "resume: approval decisions still missing for "
@@ -527,23 +521,15 @@ class Agent:
                         status="error",
                     )
                 )
-                result = RunResult(
-                    answer=None,
-                    stop_reason="awaiting_approval",
-                    messages=messages,
-                    trace=trace,
+                stopped = self._stop(
+                    run,
+                    "awaiting_approval",
+                    step=pending_step,
                     steps=pending_step,
-                    pending_calls=pending,
-                    usage=usage,
-                )
-                self._write_checkpoint(
-                    stop_reason="awaiting_approval",
-                    messages=messages,
-                    trace=trace,
-                    steps_used=steps_used,
+                    detail=None,
+                    pending=pending,
                     pending_step=pending_step,
-                    pending_calls=pending,
-                    usage=usage,
+                    checkpoint=True,
                 )
                 yield RunEvent(
                     "approval_pending",
@@ -551,236 +537,72 @@ class Agent:
                     detail="approval decisions still missing",
                     data={"pending": [c.name for c in missing]},
                 )
-                yield RunEvent(
-                    "run_stopped",
-                    step=pending_step,
-                    detail="awaiting_approval",
-                    data={"stop_reason": "awaiting_approval"},
-                    result=result,
-                )
+                yield stopped
                 return
-            for event, tool_msg in self._run_tool_calls(
-                pending, pending_step, trace, decisions=decisions
+            for event, tool_msg in self._executor.run_calls(
+                pending, pending_step, run.trace, decisions=decisions
             ):
                 if tool_msg is not None:
-                    messages.append(tool_msg)
+                    run.messages.append(tool_msg)
                 yield event
 
         yield from self._drive(
-            messages,
-            trace,
-            start_step=steps_used + 1,
-            max_steps=budget,
-            output_schema=output_schema,
-            grounding=grounding,
-            grounding_config=grounding_config,
-            enum_bindings=enum_bindings,
-            required_points=required_points,
-            max_tokens_est=max_tokens_est,
-            usage=usage,
-            max_duration_s=max_duration_s,
+            run, start_step=steps_used + 1, max_steps=steps_used + allowance
         )
 
-    # -- the loop itself -----------------------------------------------------
-
     def _drive(
-        self,
-        messages: list[Message],
-        trace: list[TraceEvent],
-        *,
-        start_step: int,
-        max_steps: int,
-        output_schema: Optional[dict[str, Any]],
-        grounding: str = "off",
-        grounding_config: Optional[GroundingConfig] = None,
-        enum_bindings: Optional[dict[str, EnumExtractor]] = None,
-        required_points: RequiredPoints = None,
-        max_tokens_est: Optional[int] = None,
-        usage: Optional[Usage] = None,
-        max_duration_s: Optional[float] = None,
+        self, run: _RunState, *, start_step: int, max_steps: int
     ) -> Iterator[RunEvent]:
         """Run model/tool steps from ``start_step`` to ``max_steps``.
 
-        Shared by fresh runs and resumes; appends to ``messages`` and
-        ``trace`` in place and always ends by yielding ``run_stopped``.
+        Shared by fresh runs and resumes; appends to ``run.messages``
+        and ``run.trace`` in place and always ends by yielding
+        ``run_stopped``.
         """
         specs = self.registry.specs()
-        validation_failures = 0
-        grounding_retried = False
-        last_grounding_report: Optional[GroundingReport] = None
-        last_coverage_report: Optional[CoverageReport] = None
-        if usage is None:
-            usage = Usage()
-        drive_started = time.perf_counter()
-        duration_base = usage.duration_ms
-        if max_duration_s is not None and not max_duration_s > 0:
-            raise ValueError("max_duration_s must be > 0")
-
-        def stamp_duration() -> None:
-            usage.duration_ms = round(
-                duration_base + (time.perf_counter() - drive_started) * 1000,
-                2,
-            )
-
         step = start_step
         while step <= max_steps:
-            # --- token budget gate (before each model call) ---
-            # The first model call of the whole run always happens:
-            # with zero calls there is nothing to stop *from*. After
-            # that, once the running estimate has crossed the budget,
-            # the run stops instead of spending another call.
-            budget_detail: Optional[str] = None
-            budget_kind = ""
-            if (
-                max_tokens_est is not None
-                and usage.model_calls >= 1
-                and usage.total_tokens_est >= max_tokens_est
-            ):
-                budget_kind = "tokens_est"
-                budget_detail = (
-                    f"step {step}: estimated token total "
-                    f"{usage.total_tokens_est} reached budget "
-                    f"{max_tokens_est} before the model call; stopping"
-                )
-            elif (
-                max_duration_s is not None
-                and time.perf_counter() - drive_started >= max_duration_s
-            ):
-                budget_kind = "duration_s"
-                budget_detail = (
-                    f"step {step}: wall-clock budget of {max_duration_s}s "
-                    "elapsed before the model call; stopping"
-                )
-            if budget_detail is not None:
-                stamp_duration()
-                trace.append(
-                    TraceEvent(
-                        "stop",
-                        budget_detail,
-                        {
-                            "stop_reason": "budget_exceeded",
-                            "budget": budget_kind,
-                            "usage": usage.to_dict(),
-                        },
-                        step=step,
-                        status="error",
-                    )
-                )
-                result = RunResult(
-                    answer=None,
-                    stop_reason="budget_exceeded",
-                    messages=messages,
-                    trace=trace,
-                    steps=step - 1,
-                    grounding_report=last_grounding_report,
-                    coverage_report=last_coverage_report,
-                    usage=usage,
-                )
-                self._write_checkpoint(
-                    stop_reason="budget_exceeded",
-                    messages=messages,
-                    trace=trace,
-                    steps_used=step - 1,
-                    pending_step=None,
-                    pending_calls=[],
-                    usage=usage,
-                )
-                yield RunEvent(
-                    "run_stopped",
-                    step=step,
-                    detail="budget_exceeded",
-                    data={"stop_reason": "budget_exceeded"},
-                    result=result,
-                )
+            stopped = self._budget_gate(run, step)
+            if stopped is not None:
+                yield stopped
                 return
-            # --- context policy hook (before each model call) ---
-            # The policy shapes the model's *view* only. ``messages``
-            # stays the full history: grounding, dynamic enums, the
-            # checkpoint and RunResult.messages all read it.
-            view = messages
-            if self.context_policy is not None:
-                view, dropped = self.context_policy.apply(list(messages))
-                if dropped:
-                    trace.append(
-                        TraceEvent(
-                            "context_trimmed",
-                            f"step {step}: context policy dropped {dropped} "
-                            "old message(s)",
-                            {"dropped": dropped},
-                            step=step,
-                            name="context_policy",
-                        )
-                    )
-                    yield RunEvent(
-                        "context_trimmed",
-                        step=step,
-                        name="context_policy",
-                        detail=f"dropped {dropped} old message(s)",
-                        data={"dropped": dropped},
-                    )
+
+            view = yield from self._model_view(run, step)
 
             # --- model call (with bounded retry on transient errors) ---
-            trace.append(
+            run.trace.append(
                 TraceEvent("model_call", f"step {step}: calling model", step=step)
             )
             prompt_est = estimate_tokens(view)
             started = time.perf_counter()
             try:
-                response = self._complete_with_retry(view, specs, step, trace)
+                response = self._complete_with_retry(view, specs, step, run.trace)
             except Exception as exc:
-                duration = (time.perf_counter() - started) * 1000
-                usage.model_calls += 1
-                usage.prompt_tokens_est += prompt_est
-                stamp_duration()
-                trace.append(
-                    TraceEvent(
-                        "stop",
-                        f"step {step}: model failed after retries: {exc}",
-                        {"stop_reason": "model_error"},
-                        step=step,
-                        duration_ms=round(duration, 2),
-                        status="error",
-                    )
-                )
-                result = RunResult(
-                    answer=None,
-                    stop_reason="model_error",
-                    messages=messages,
-                    trace=trace,
-                    steps=step,
-                    usage=usage,
-                )
-                yield RunEvent(
-                    "run_stopped",
+                run.usage.model_calls += 1
+                run.usage.prompt_tokens_est += prompt_est
+                yield self._stop(
+                    run,
+                    "model_error",
                     step=step,
-                    detail="model_error",
-                    data={"stop_reason": "model_error"},
-                    result=result,
+                    steps=step,
+                    detail=f"step {step}: model failed after retries: {exc}",
+                    status="error",
+                    duration_ms=round((time.perf_counter() - started) * 1000, 2),
                 )
                 return
             duration = (time.perf_counter() - started) * 1000
-            usage.model_calls += 1
-            usage.prompt_tokens_est += prompt_est
-            usage.completion_tokens_est += estimate_tokens(
-                [
-                    Message(
-                        role="assistant",
-                        content=response.content,
-                        tool_calls=list(response.tool_calls),
-                    )
-                ]
+            assistant = Message(
+                role="assistant",
+                content=response.content,
+                tool_calls=list(response.tool_calls),
             )
-            for event in self._pending_retry_events:
-                yield event
+            run.usage.model_calls += 1
+            run.usage.prompt_tokens_est += prompt_est
+            run.usage.completion_tokens_est += estimate_tokens([assistant])
+            yield from self._pending_retry_events
             self._pending_retry_events = []
 
-            messages.append(
-                Message(
-                    role="assistant",
-                    content=response.content,
-                    tool_calls=list(response.tool_calls),
-                )
-            )
+            run.messages.append(assistant)
             yield RunEvent(
                 "model_responded",
                 step=step,
@@ -790,240 +612,16 @@ class Agent:
             )
 
             if not response.tool_calls:
-                # --- final answer (optionally schema-validated) ---
-                parsed = None
-                if output_schema is not None:
-                    schema = output_schema
-                    if enum_bindings:
-                        schema = resolve_enum_bindings(
-                            output_schema,
-                            enum_bindings,
-                            tool_corpus(messages),
-                        )
-                    parsed, errors = validate_output(
-                        response.content, schema
-                    )
-                    if errors:
-                        validation_failures += 1
-                        trace.append(
-                            TraceEvent(
-                                "output_validation",
-                                f"step {step}: final answer failed output "
-                                f"validation: {'; '.join(errors)}",
-                                {
-                                    "errors": errors,
-                                    "attempt": validation_failures,
-                                },
-                                step=step,
-                                status="error",
-                            )
-                        )
-                        yield RunEvent(
-                            "output_validation_failed",
-                            step=step,
-                            detail="; ".join(errors),
-                            data={
-                                "errors": errors,
-                                "attempt": validation_failures,
-                            },
-                        )
-                        if validation_failures > self.output_validation_retries:
-                            stamp_duration()
-                            trace.append(
-                                TraceEvent(
-                                    "stop",
-                                    f"step {step}: output validation failed "
-                                    f"{validation_failures} times; giving up",
-                                    {"stop_reason": "output_validation_failed"},
-                                    step=step,
-                                    status="error",
-                                )
-                            )
-                            result = RunResult(
-                                answer=None,
-                                stop_reason="output_validation_failed",
-                                messages=messages,
-                                trace=trace,
-                                steps=step,
-                                validation_errors=errors,
-                                usage=usage,
-                            )
-                            yield RunEvent(
-                                "run_stopped",
-                                step=step,
-                                detail="output_validation_failed",
-                                data={"stop_reason": "output_validation_failed"},
-                                result=result,
-                            )
-                            return
-                        messages.append(
-                            Message(
-                                role="user",
-                                content=(
-                                    "Your previous answer did not satisfy the "
-                                    "required output format. Validation errors: "
-                                    + "; ".join(errors)
-                                    + ". Reply again with ONLY a JSON value "
-                                    "that satisfies the schema."
-                                ),
-                            )
-                        )
-                        step += 1
-                        continue
-
-                # --- grounding + coverage check (optional) ---
-                if grounding != "off" or required_points is not None:
-                    corpus = tool_corpus(messages)
-                    report: Optional[GroundingReport] = None
-                    if grounding != "off":
-                        report = check_grounding(
-                            response.content,
-                            tool_evidence(messages),
-                            grounding_config,
-                        )
-                        last_grounding_report = report
-                    coverage: Optional[CoverageReport] = None
-                    if required_points is not None:
-                        required = (
-                            required_points(corpus)
-                            if callable(required_points)
-                            else required_points
-                        )
-                        coverage = check_coverage(
-                            response.content, list(required)
-                        )
-                        last_coverage_report = coverage
-                    quality = AnswerQualityReport(
-                        grounding=report, coverage=coverage
-                    )
-                    data: dict[str, Any] = {}
-                    detail_parts: list[str] = []
-                    if report is not None:
-                        data.update(report.to_dict())
-                        detail_parts.append(
-                            f"grounding check: "
-                            f"{len(report.grounded)}/{report.total} "
-                            "claim(s) grounded"
-                            + (
-                                "; ungrounded: "
-                                + ", ".join(
-                                    c.text for c in report.ungrounded
-                                )
-                                if report.ungrounded
-                                else ""
-                            )
-                            + (
-                                "; unverified: "
-                                + ", ".join(
-                                    c.text for c in report.unverified
-                                )
-                                if report.unverified
-                                else ""
-                            )
-                        )
-                    if coverage is not None:
-                        data["coverage"] = coverage.to_dict()
-                        detail_parts.append(
-                            f"coverage: "
-                            f"{len(coverage.present)}/{coverage.total} "
-                            "required point(s) present"
-                            + (
-                                "; missing: "
-                                + ", ".join(coverage.missing)
-                                if coverage.missing
-                                else ""
-                            )
-                        )
-                    has_problems = bool(
-                        (report is not None and report.ungrounded)
-                        or (coverage is not None and coverage.missing)
-                    )
-                    trace.append(
-                        TraceEvent(
-                            "grounding_check",
-                            f"step {step}: " + "; ".join(detail_parts),
-                            data,
-                            step=step,
-                            status="ok" if not has_problems else "error",
-                        )
-                    )
-                    yield RunEvent(
-                        "grounding_checked",
-                        step=step,
-                        detail="; ".join(detail_parts),
-                        data=quality.to_dict(),
-                    )
-                    if (
-                        has_problems
-                        and grounding == "retry"
-                        and not grounding_retried
-                    ):
-                        grounding_retried = True
-                        feedback_parts: list[str] = []
-                        if report is not None and report.ungrounded:
-                            feedback_parts.append(
-                                "Your previous answer contains claims "
-                                "that do not appear in the tool "
-                                "results: "
-                                + ", ".join(
-                                    c.text for c in report.ungrounded
-                                )
-                                + ". Rewrite your answer using only "
-                                "facts from the tool results."
-                            )
-                        if coverage is not None and coverage.missing:
-                            feedback_parts.append(
-                                "You omitted: "
-                                + ", ".join(coverage.missing)
-                                + ". These items are in the tool "
-                                "results and a complete answer must "
-                                "cover every one of them. Include "
-                                "them, using the names exactly as "
-                                "the tools returned them — do not "
-                                "drop items to avoid mistakes."
-                            )
-                        messages.append(
-                            Message(
-                                role="user",
-                                content=" ".join(feedback_parts),
-                            )
-                        )
-                        step += 1
-                        continue
-
-                stamp_duration()
-                trace.append(
-                    TraceEvent(
-                        "stop",
-                        f"step {step}: model returned a final answer",
-                        {"stop_reason": "final_answer"},
-                        step=step,
-                    )
-                )
-                result = RunResult(
-                    answer=response.content,
-                    stop_reason="final_answer",
-                    messages=messages,
-                    trace=trace,
-                    steps=step,
-                    output=parsed,
-                    grounding_report=last_grounding_report,
-                    coverage_report=last_coverage_report,
-                    usage=usage,
-                )
-                yield RunEvent(
-                    "run_stopped",
-                    step=step,
-                    detail="final_answer",
-                    data={"stop_reason": "final_answer"},
-                    result=result,
-                )
+                again = yield from self._final_answer(run, step, response.content)
+                if again:
+                    step += 1
+                    continue
                 return
 
             # --- approval pause (checkpoint mode, no callback) ---
             if self._needs_approval_pause(response.tool_calls):
                 names = [c.name for c in response.tool_calls]
-                trace.append(
+                run.trace.append(
                     TraceEvent(
                         "approval",
                         f"step {step}: pausing for approval decisions "
@@ -1033,33 +631,15 @@ class Agent:
                         name="checkpoint",
                     )
                 )
-                trace.append(
-                    TraceEvent(
-                        "stop",
-                        f"step {step}: awaiting approval; checkpoint "
-                        "written",
-                        {"stop_reason": "awaiting_approval"},
-                        step=step,
-                    )
-                )
-                stamp_duration()
-                result = RunResult(
-                    answer=None,
-                    stop_reason="awaiting_approval",
-                    messages=messages,
-                    trace=trace,
+                stopped = self._stop(
+                    run,
+                    "awaiting_approval",
+                    step=step,
                     steps=step,
-                    pending_calls=list(response.tool_calls),
-                    usage=usage,
-                )
-                self._write_checkpoint(
-                    stop_reason="awaiting_approval",
-                    messages=messages,
-                    trace=trace,
-                    steps_used=step,
+                    detail=f"step {step}: awaiting approval; checkpoint written",
+                    pending=list(response.tool_calls),
                     pending_step=step,
-                    pending_calls=list(response.tool_calls),
-                    usage=usage,
+                    checkpoint=True,
                 )
                 yield RunEvent(
                     "approval_pending",
@@ -1067,55 +647,339 @@ class Agent:
                     detail="awaiting approval decisions",
                     data={"pending": names},
                 )
-                yield RunEvent(
-                    "run_stopped",
-                    step=step,
-                    detail="awaiting_approval",
-                    data={"stop_reason": "awaiting_approval"},
-                    result=result,
-                )
+                yield stopped
                 return
 
             # --- tool calls (parallel; results in request order) ---
-            for event, tool_msg in self._run_tool_calls(response.tool_calls, step, trace):
+            for event, tool_msg in self._executor.run_calls(
+                response.tool_calls, step, run.trace
+            ):
                 if tool_msg is not None:
-                    messages.append(tool_msg)
+                    run.messages.append(tool_msg)
                 yield event
             step += 1
 
-        stamp_duration()
-        trace.append(
+        yield self._stop(
+            run,
+            "max_steps",
+            step=max_steps,
+            steps=max_steps,
+            detail=f"max_steps ({max_steps}) reached without a final answer",
+            checkpoint=True,
+        )
+
+    # -- pieces of one step --------------------------------------------------
+
+    def _budget_gate(self, run: _RunState, step: int) -> Optional[RunEvent]:
+        """Stop before a model call once a token or time budget is spent.
+
+        The first model call of the whole run always happens: with zero
+        calls there is nothing to stop *from*. After that, once the
+        running estimate has crossed the budget, the run stops instead
+        of spending another call.
+        """
+        opts, usage = run.opts, run.usage
+        if (
+            opts.max_tokens_est is not None
+            and usage.model_calls >= 1
+            and usage.total_tokens_est >= opts.max_tokens_est
+        ):
+            kind = "tokens_est"
+            detail = (
+                f"step {step}: estimated token total "
+                f"{usage.total_tokens_est} reached budget "
+                f"{opts.max_tokens_est} before the model call; stopping"
+            )
+        elif (
+            opts.max_duration_s is not None
+            and run.elapsed_s() >= opts.max_duration_s
+        ):
+            kind = "duration_s"
+            detail = (
+                f"step {step}: wall-clock budget of {opts.max_duration_s}s "
+                "elapsed before the model call; stopping"
+            )
+        else:
+            return None
+        return self._stop(
+            run,
+            "budget_exceeded",
+            step=step,
+            steps=step - 1,
+            detail=detail,
+            status="error",
+            stop_data={"budget": kind},
+            checkpoint=True,
+        )
+
+    def _model_view(
+        self, run: _RunState, step: int
+    ) -> Generator[RunEvent, None, list[Message]]:
+        """What the model sees this step (the context policy hook).
+
+        The policy shapes the model's *view* only. ``run.messages``
+        stays the full history: grounding, dynamic enums, the checkpoint
+        and RunResult.messages all read it.
+        """
+        if self.context_policy is None:
+            return run.messages
+        view, dropped = self.context_policy.apply(list(run.messages))
+        if dropped:
+            run.trace.append(
+                TraceEvent(
+                    "context_trimmed",
+                    f"step {step}: context policy dropped {dropped} "
+                    "old message(s)",
+                    {"dropped": dropped},
+                    step=step,
+                    name="context_policy",
+                )
+            )
+            yield RunEvent(
+                "context_trimmed",
+                step=step,
+                name="context_policy",
+                detail=f"dropped {dropped} old message(s)",
+                data={"dropped": dropped},
+            )
+        return view
+
+    def _final_answer(
+        self, run: _RunState, step: int, content: str
+    ) -> Generator[RunEvent, None, bool]:
+        """Check a final answer. Returns True when the model gets another
+        turn (feedback was appended), False when the run has stopped."""
+        opts = run.opts
+        parsed = None
+        if opts.output_schema is not None:
+            schema = opts.output_schema
+            if opts.enum_bindings:
+                schema = resolve_enum_bindings(
+                    opts.output_schema, opts.enum_bindings, tool_corpus(run.messages)
+                )
+            parsed, errors = validate_output(content, schema)
+            if errors:
+                run.validation_failures += 1
+                attempt = run.validation_failures
+                run.trace.append(
+                    TraceEvent(
+                        "output_validation",
+                        f"step {step}: final answer failed output "
+                        f"validation: {'; '.join(errors)}",
+                        {"errors": errors, "attempt": attempt},
+                        step=step,
+                        status="error",
+                    )
+                )
+                yield RunEvent(
+                    "output_validation_failed",
+                    step=step,
+                    detail="; ".join(errors),
+                    data={"errors": errors, "attempt": attempt},
+                )
+                if attempt > self.output_validation_retries:
+                    yield self._stop(
+                        run,
+                        "output_validation_failed",
+                        step=step,
+                        steps=step,
+                        detail=f"step {step}: output validation failed "
+                        f"{attempt} times; giving up",
+                        status="error",
+                        validation_errors=errors,
+                    )
+                    return False
+                run.messages.append(
+                    Message(
+                        role="user",
+                        content=(
+                            "Your previous answer did not satisfy the "
+                            "required output format. Validation errors: "
+                            + "; ".join(errors)
+                            + ". Reply again with ONLY a JSON value "
+                            "that satisfies the schema."
+                        ),
+                    )
+                )
+                return True
+
+        if opts.grounding != "off" or opts.required_points is not None:
+            feedback = yield from self._check_quality(run, step, content)
+            if feedback is not None:
+                run.messages.append(Message(role="user", content=feedback))
+                return True
+
+        yield self._stop(
+            run,
+            "final_answer",
+            step=step,
+            steps=step,
+            detail=f"step {step}: model returned a final answer",
+            answer=content,
+            output=parsed,
+        )
+        return False
+
+    def _check_quality(
+        self, run: _RunState, step: int, content: str
+    ) -> Generator[RunEvent, None, Optional[str]]:
+        """Grounding + coverage check of a final answer.
+
+        Records the reports; returns the feedback to send back when the
+        run should retry, or None.
+        """
+        opts = run.opts
+        report: Optional[GroundingReport] = None
+        if opts.grounding != "off":
+            report = check_grounding(
+                content, tool_evidence(run.messages), opts.grounding_config
+            )
+            run.grounding_report = report
+        coverage: Optional[CoverageReport] = None
+        if opts.required_points is not None:
+            required = (
+                opts.required_points(tool_corpus(run.messages))
+                if callable(opts.required_points)
+                else opts.required_points
+            )
+            coverage = check_coverage(content, list(required))
+            run.coverage_report = coverage
+        quality = AnswerQualityReport(grounding=report, coverage=coverage)
+        data: dict[str, Any] = {}
+        detail_parts: list[str] = []
+        if report is not None:
+            data.update(report.to_dict())
+            detail = (
+                f"grounding check: {len(report.grounded)}/{report.total} "
+                "claim(s) grounded"
+            )
+            if report.ungrounded:
+                detail += "; ungrounded: " + ", ".join(
+                    c.text for c in report.ungrounded
+                )
+            if report.unverified:
+                detail += "; unverified: " + ", ".join(
+                    c.text for c in report.unverified
+                )
+            detail_parts.append(detail)
+        if coverage is not None:
+            data["coverage"] = coverage.to_dict()
+            detail = (
+                f"coverage: {len(coverage.present)}/{coverage.total} "
+                "required point(s) present"
+            )
+            if coverage.missing:
+                detail += "; missing: " + ", ".join(coverage.missing)
+            detail_parts.append(detail)
+        has_problems = bool(
+            (report is not None and report.ungrounded)
+            or (coverage is not None and coverage.missing)
+        )
+        run.trace.append(
             TraceEvent(
-                "stop",
-                f"max_steps ({max_steps}) reached without a final answer",
-                {"stop_reason": "max_steps"},
-                step=max_steps,
+                "grounding_check",
+                f"step {step}: " + "; ".join(detail_parts),
+                data,
+                step=step,
+                status="error" if has_problems else "ok",
             )
         )
-        result = RunResult(
-            answer=None,
-            stop_reason="max_steps",
-            messages=messages,
-            trace=trace,
-            steps=max_steps,
-            grounding_report=last_grounding_report,
-            coverage_report=last_coverage_report,
-            usage=usage,
-        )
-        self._write_checkpoint(
-            stop_reason="max_steps",
-            messages=messages,
-            trace=trace,
-            steps_used=max_steps,
-            pending_step=None,
-            pending_calls=[],
-            usage=usage,
-        )
         yield RunEvent(
+            "grounding_checked",
+            step=step,
+            detail="; ".join(detail_parts),
+            data=quality.to_dict(),
+        )
+        if not has_problems or opts.grounding != "retry" or run.grounding_retried:
+            return None
+        run.grounding_retried = True
+        feedback_parts: list[str] = []
+        if report is not None and report.ungrounded:
+            feedback_parts.append(
+                "Your previous answer contains claims that do not appear "
+                "in the tool results: "
+                + ", ".join(c.text for c in report.ungrounded)
+                + ". Rewrite your answer using only facts from the tool "
+                "results."
+            )
+        if coverage is not None and coverage.missing:
+            feedback_parts.append(
+                "You omitted: "
+                + ", ".join(coverage.missing)
+                + ". These items are in the tool results and a complete "
+                "answer must cover every one of them. Include them, using "
+                "the names exactly as the tools returned them — do not "
+                "drop items to avoid mistakes."
+            )
+        return " ".join(feedback_parts)
+
+    def _stop(
+        self,
+        run: _RunState,
+        stop_reason: str,
+        *,
+        step: int,
+        steps: int,
+        detail: Optional[str],
+        status: str = "ok",
+        answer: Optional[str] = None,
+        output: Any = None,
+        validation_errors: Optional[list[str]] = None,
+        pending: Optional[list[ToolCall]] = None,
+        pending_step: Optional[int] = None,
+        stop_data: Optional[dict[str, Any]] = None,
+        duration_ms: Optional[float] = None,
+        checkpoint: bool = False,
+    ) -> RunEvent:
+        """End the run: record the stop, build the result, and (for
+        resumable stops) write the checkpoint. Returns ``run_stopped``.
+
+        ``detail=None`` records no "stop" trace span (used when a resume
+        pauses again before doing anything).
+        """
+        run.stamp_duration()
+        if detail is not None:
+            data: dict[str, Any] = {"stop_reason": stop_reason, **(stop_data or {})}
+            if stop_reason == "budget_exceeded":
+                data["usage"] = run.usage.to_dict()
+            run.trace.append(
+                TraceEvent(
+                    "stop",
+                    detail,
+                    data,
+                    step=step,
+                    duration_ms=duration_ms,
+                    status=status,
+                )
+            )
+        result = RunResult(
+            answer=answer,
+            stop_reason=stop_reason,
+            messages=run.messages,
+            trace=run.trace,
+            steps=steps,
+            pending_calls=list(pending or []),
+            validation_errors=list(validation_errors or []),
+            output=output,
+            grounding_report=run.grounding_report,
+            coverage_report=run.coverage_report,
+            usage=run.usage,
+        )
+        if checkpoint:
+            self._write_checkpoint(
+                stop_reason=stop_reason,
+                messages=run.messages,
+                trace=run.trace,
+                steps_used=steps,
+                pending_step=pending_step,
+                pending_calls=list(pending or []),
+                usage=run.usage,
+            )
+        return RunEvent(
             "run_stopped",
-            step=max_steps,
-            detail="max_steps",
-            data={"stop_reason": "max_steps"},
+            step=step,
+            detail=stop_reason,
+            data={"stop_reason": stop_reason},
             result=result,
         )
 
@@ -1171,8 +1035,6 @@ class Agent:
         }
         write_checkpoint_file(self.checkpoint_path, payload)
 
-    # -- internals ---------------------------------------------------------
-
     def _complete_with_retry(
         self,
         messages: list[Message],
@@ -1211,288 +1073,19 @@ class Agent:
                 if delay > 0:
                     time.sleep(delay)
 
-    def _run_tool_calls(
-        self,
-        calls: list[ToolCall],
-        step: int,
-        trace: list[TraceEvent],
-        decisions: Optional[dict[str, bool]] = None,
-    ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
-        """Execute one turn's tool calls concurrently.
 
-        Yields ``(event, message_or_None)`` pairs: progress events first
-        (in request order), then one event per finished call together with
-        its tool message, also in request order. ``decisions`` (used when
-        resuming a checkpoint) supplies out-of-band approval verdicts,
-        keyed by call id.
-        """
-        outcomes: dict[int, Message] = {}
-        runnable: list[tuple[int, ToolCall]] = []
-
-        for idx, call in enumerate(calls):
-            trace.append(
-                TraceEvent(
-                    "tool_call",
-                    f"step {step}: {call.name}({json.dumps(call.arguments, ensure_ascii=False)})",
-                    {"tool": call.name, "arguments": call.arguments},
-                    step=step,
-                    name=call.name,
-                )
-            )
-            yield (
-                RunEvent(
-                    "tool_started",
-                    step=step,
-                    name=call.name,
-                    detail=json.dumps(call.arguments, ensure_ascii=False),
-                ),
-                None,
-            )
-            tool = self.registry.get(call.name)
-            if tool is not None and tool.approval_required:
-                yield from self._approval_gate(
-                    idx, call, tool, step, trace, outcomes, decisions=decisions
-                )
-                if idx in outcomes:
-                    continue
-            runnable.append((idx, call))
-
-        if runnable:
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=len(runnable)
-            ) as pool:
-                futures = {
-                    idx: pool.submit(self._execute, call, step, trace)
-                    for idx, call in runnable
-                }
-                for idx, _call in runnable:
-                    outcomes[idx] = futures[idx].result()
-
-        for idx, call in enumerate(calls):
-            msg = outcomes[idx]
-            span = self._span_for(call, step)
-            if msg.is_error:
-                yield (
-                    RunEvent(
-                        "tool_failed",
-                        step=step,
-                        name=call.name,
-                        detail=msg.content[:200],
-                        duration_ms=span,
-                    ),
-                    msg,
-                )
-            else:
-                yield (
-                    RunEvent(
-                        "tool_finished",
-                        step=step,
-                        name=call.name,
-                        detail=msg.content[:200],
-                        duration_ms=span,
-                    ),
-                    msg,
-                )
-
-    def _approval_gate(
-        self,
-        idx: int,
-        call: ToolCall,
-        tool: Tool,
-        step: int,
-        trace: list[TraceEvent],
-        outcomes: dict[int, Message],
-        decisions: Optional[dict[str, bool]] = None,
-    ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
-        yield (
-            RunEvent(
-                "approval_requested",
-                step=step,
-                name=call.name,
-                detail=f"approval required for {call.name}",
-                data={"arguments": call.arguments},
-            ),
-            None,
-        )
-        approved: Optional[bool] = None
-        if decisions is not None and call.id in decisions:
-            approved = bool(decisions[call.id])
-        if approved is None and self.approval_callback is not None:
-            try:
-                approved = bool(self.approval_callback(call))
-            except Exception:
-                approved = False
-        if approved is None:
-            approved = False
-        trace.append(
-            TraceEvent(
-                "approval",
-                f"step {step}: {call.name} approval "
-                f"{'granted' if approved else 'denied'}",
-                {"tool": call.name, "approved": approved},
-                step=step,
-                name=call.name,
-                status="ok" if approved else "error",
-            )
-        )
-        if not approved:
-            text = (
-                f"error: tool {call.name} requires approval and it was "
-                "denied; the tool was not executed"
-            )
-            trace.append(
-                TraceEvent(
-                    "tool_error",
-                    f"{call.name}: {text}",
-                    {"tool": call.name},
-                    step=step,
-                    name=call.name,
-                    status="error",
-                )
-            )
-            outcomes[idx] = Message(
-                role="tool", content=text, tool_call_id=call.id, is_error=True
-            )
-            yield (
-                RunEvent(
-                    "approval_denied", step=step, name=call.name, detail=text
-                ),
-                None,
-            )
-
-    def _span_for(self, call: ToolCall, step: int) -> Optional[float]:
-        return self._durations.pop((step, call.id), None)
-
-    def _execute(self, call: ToolCall, step: int, trace: list[TraceEvent]) -> Message:
-        """Run one tool call; every failure becomes an error tool message."""
-        started = time.perf_counter()
-
-        def finish(msg: Message) -> Message:
-            self._durations[(step, call.id)] = round(
-                (time.perf_counter() - started) * 1000, 2
-            )
-            return msg
-
-        def fail(text: str) -> Message:
-            trace.append(
-                TraceEvent(
-                    "tool_error",
-                    f"{call.name}: {text}",
-                    {"tool": call.name},
-                    step=step,
-                    name=call.name,
-                    status="error",
-                )
-            )
-            return finish(
-                Message(role="tool", content=text, tool_call_id=call.id, is_error=True)
-            )
-
-        tool = self.registry.get(call.name)
-        if tool is None:
-            return fail(
-                f"error: unknown tool {call.name!r}. "
-                f"Available tools: {', '.join(self.registry.names())}"
-            )
-
-        error = tool.validate(call.arguments)
-        if error is not None:
-            return fail(f"error: invalid arguments for {call.name}: {error}")
-
-        key = _call_key(call.name, call.arguments)
-        if not tool.read_only:
-            with self._abandoned_lock:
-                earlier = self._abandoned.get(key)
-            if earlier is not None:
-                return fail(
-                    f"error: not executed. An identical call to {call.name} "
-                    "timed out earlier and was not cancelled; it "
-                    f"{earlier.status()}. Running it again could repeat "
-                    "its side effects, so identical retries of a timed-out "
-                    "call to a tool that is not read-only are refused. "
-                    "Check the outcome another way or report it."
-                )
-
-        try:
-            value = self._call_with_timeout(tool, call.arguments)
-        except _ToolTimeout as timeout:
-            if not tool.read_only:
-                with self._abandoned_lock:
-                    self._abandoned[key] = timeout.call
-            retry_note = (
-                "" if tool.read_only
-                else " An identical retry of this call will be refused."
-            )
-            return fail(
-                f"error: tool {call.name} timed out after "
-                f"{timeout.timeout_s}s. The call was not cancelled: it may "
-                "still be running, and its side effects may still happen."
-                + retry_note
-            )
-        except Exception as exc:  # tool bugs must not crash the loop
-            return fail(f"error: tool {call.name} raised {type(exc).__name__}: {exc}")
-
-        # A tool may return {"content": ..., "trace_data": {...}} to
-        # attach metadata to its trace span (used by sub-agent
-        # delegation to report the child's step count). Any other dict
-        # is JSON-serialized as the result, as before.
-        extra_span_data: dict[str, Any] = {}
-        if (
-            isinstance(value, dict)
-            and "content" in value
-            and set(value) <= {"content", "trace_data"}
-        ):
-            extra_span_data = dict(value.get("trace_data") or {})
-            value = value["content"]
-
-        if isinstance(value, str):
-            content = value
-        else:
-            content = json.dumps(value, ensure_ascii=False)
-
-        truncated = False
-        if len(content) > self.max_tool_result_chars:
-            original_len = len(content)
-            content = (
-                content[: self.max_tool_result_chars]
-                + f"\n... [truncated: tool result was {original_len} chars, "
-                f"limit is {self.max_tool_result_chars}]"
-            )
-            truncated = True
-
-        trace.append(
-            TraceEvent(
-                "tool_result",
-                f"{call.name} -> {content[:200]}",
-                {"tool": call.name, "truncated": truncated, **extra_span_data},
-                step=step,
-                name=call.name,
-                duration_ms=round((time.perf_counter() - started) * 1000, 2),
-            )
-        )
-        return finish(Message(role="tool", content=content, tool_call_id=call.id))
-
-    def _call_with_timeout(self, tool: Tool, arguments: dict[str, Any]) -> Any:
-        """Run ``tool`` on a daemon thread and wait up to its timeout.
-
-        A daemon thread rather than a ThreadPoolExecutor worker:
-        executor workers are joined at interpreter exit, so one stuck
-        call would keep the whole process alive. On timeout the thread
-        is abandoned — not cancelled; Python has no way to do that —
-        and :class:`_ToolTimeout` carries its handle so the caller can
-        report it and refuse identical retries.
-        """
-        timeout = tool.timeout_s if tool.timeout_s is not None else self.tool_timeout_s
-        call = _ToolWorker(tool, arguments)
-        worker = threading.Thread(
-            target=call.run, name=f"tool-{tool.name}", daemon=True
-        )
-        worker.start()
-        if not call.done.wait(timeout):
-            raise _ToolTimeout(call, timeout)
-        if call.error is not None:
-            raise call.error
-        return call.value
+def _collect(
+    events: Iterator[RunEvent], on_event: Optional[Callable[[RunEvent], None]]
+) -> RunResult:
+    """Drain an event stream and return the result of ``run_stopped``."""
+    result: Optional[RunResult] = None
+    for event in events:
+        if on_event is not None:
+            on_event(event)
+        if event.result is not None:
+            result = event.result
+    assert result is not None  # every stream ends with run_stopped
+    return result
 
 
 __all__ = [
@@ -1505,6 +1098,7 @@ __all__ = [
     "Model",
     "ModelResponse",
     "RunEvent",
+    "RunOptions",
     "RunResult",
     "TokenBudgetContextPolicy",
     "Tool",

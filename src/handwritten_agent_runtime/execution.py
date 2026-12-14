@@ -1,0 +1,364 @@
+"""Tool execution: approval gate, per-call timeouts, batches of calls.
+
+:class:`ToolExecutor` owns everything that happens between "the model
+asked for these tool calls" and "here are the tool messages": the
+approval gate, argument validation, running each call on a daemon
+thread with a timeout, refusing identical retries of abandoned calls,
+serializing the result and truncating it. Every failure becomes a tool
+message with ``is_error=True``; nothing a tool does is allowed to
+escape into the agent loop.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import threading
+import time
+from typing import Any, Callable, Iterator, Optional
+
+from .messages import Message, ToolCall
+from .registry import Tool, ToolRegistry
+from .trace import RunEvent, TraceEvent
+
+ApprovalCallback = Callable[[ToolCall], bool]
+
+
+class _ToolWorker:
+    """One tool call running on its own daemon thread.
+
+    Python threads cannot be cancelled, so the runtime keeps a handle on
+    the worker to report what eventually happened to it.
+    """
+
+    def __init__(self, tool: Tool, arguments: dict[str, Any]) -> None:
+        self.tool = tool
+        self.arguments = arguments
+        self.done = threading.Event()
+        self.value: Any = None
+        self.error: Optional[BaseException] = None
+
+    def run(self) -> None:
+        try:
+            self.value = self.tool.func(**self.arguments)
+        except BaseException as exc:  # reported, never re-raised here
+            self.error = exc
+        finally:
+            self.done.set()
+
+    def status(self) -> str:
+        if not self.done.is_set():
+            return "is still running"
+        if self.error is not None:
+            return (
+                "finished late with an error "
+                f"({type(self.error).__name__}: {self.error})"
+            )
+        text = self.value if isinstance(self.value, str) else repr(self.value)
+        return f"finished late; its result was: {text[:200]}"
+
+
+class _ToolTimeout(Exception):
+    def __init__(self, call: _ToolWorker, timeout_s: float) -> None:
+        super().__init__(f"timed out after {timeout_s}s")
+        self.call = call
+        self.timeout_s = timeout_s
+
+
+def _call_key(name: str, arguments: dict[str, Any]) -> str:
+    return name + ":" + json.dumps(arguments, sort_keys=True, default=str)
+
+
+class ToolExecutor:
+    """Runs one model turn's tool calls and turns them into tool messages.
+
+    One executor lives as long as its :class:`~handwritten_agent_runtime.runtime.Agent`:
+    the record of abandoned (timed-out) calls is per agent instance.
+    """
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        *,
+        tool_timeout_s: float,
+        approval_callback: Optional[ApprovalCallback],
+        max_tool_result_chars: int,
+    ) -> None:
+        self.registry = registry
+        self.tool_timeout_s = tool_timeout_s
+        self.approval_callback = approval_callback
+        self.max_tool_result_chars = max_tool_result_chars
+        self._durations: dict[tuple[int, str], float] = {}
+        # Timed-out calls to non-read-only tools, by (tool, arguments).
+        self._abandoned: dict[str, _ToolWorker] = {}
+        self._abandoned_lock = threading.Lock()
+
+    def run_calls(
+        self,
+        calls: list[ToolCall],
+        step: int,
+        trace: list[TraceEvent],
+        decisions: Optional[dict[str, bool]] = None,
+    ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
+        """Execute one turn's tool calls concurrently.
+
+        Yields ``(event, message_or_None)`` pairs: progress events first
+        (in request order), then one event per finished call together with
+        its tool message, also in request order. ``decisions`` (used when
+        resuming a checkpoint) supplies out-of-band approval verdicts,
+        keyed by call id.
+        """
+        outcomes: dict[int, Message] = {}
+        runnable: list[tuple[int, ToolCall]] = []
+
+        for idx, call in enumerate(calls):
+            trace.append(
+                TraceEvent(
+                    "tool_call",
+                    f"step {step}: {call.name}({json.dumps(call.arguments, ensure_ascii=False)})",
+                    {"tool": call.name, "arguments": call.arguments},
+                    step=step,
+                    name=call.name,
+                )
+            )
+            yield (
+                RunEvent(
+                    "tool_started",
+                    step=step,
+                    name=call.name,
+                    detail=json.dumps(call.arguments, ensure_ascii=False),
+                ),
+                None,
+            )
+            tool = self.registry.get(call.name)
+            if tool is not None and tool.approval_required:
+                yield from self._approval_gate(
+                    idx, call, step, trace, outcomes, decisions=decisions
+                )
+                if idx in outcomes:
+                    continue
+            runnable.append((idx, call))
+
+        if runnable:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(runnable)
+            ) as pool:
+                futures = {
+                    idx: pool.submit(self._execute, call, step, trace)
+                    for idx, call in runnable
+                }
+                for idx, _call in runnable:
+                    outcomes[idx] = futures[idx].result()
+
+        for idx, call in enumerate(calls):
+            msg = outcomes[idx]
+            span = self._durations.pop((step, call.id), None)
+            yield (
+                RunEvent(
+                    "tool_failed" if msg.is_error else "tool_finished",
+                    step=step,
+                    name=call.name,
+                    detail=msg.content[:200],
+                    duration_ms=span,
+                ),
+                msg,
+            )
+
+    def _approval_gate(
+        self,
+        idx: int,
+        call: ToolCall,
+        step: int,
+        trace: list[TraceEvent],
+        outcomes: dict[int, Message],
+        decisions: Optional[dict[str, bool]] = None,
+    ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
+        yield (
+            RunEvent(
+                "approval_requested",
+                step=step,
+                name=call.name,
+                detail=f"approval required for {call.name}",
+                data={"arguments": call.arguments},
+            ),
+            None,
+        )
+        approved: Optional[bool] = None
+        if decisions is not None and call.id in decisions:
+            approved = bool(decisions[call.id])
+        if approved is None and self.approval_callback is not None:
+            try:
+                approved = bool(self.approval_callback(call))
+            except Exception:
+                approved = False
+        if approved is None:
+            approved = False
+        trace.append(
+            TraceEvent(
+                "approval",
+                f"step {step}: {call.name} approval "
+                f"{'granted' if approved else 'denied'}",
+                {"tool": call.name, "approved": approved},
+                step=step,
+                name=call.name,
+                status="ok" if approved else "error",
+            )
+        )
+        if not approved:
+            text = (
+                f"error: tool {call.name} requires approval and it was "
+                "denied; the tool was not executed"
+            )
+            trace.append(
+                TraceEvent(
+                    "tool_error",
+                    f"{call.name}: {text}",
+                    {"tool": call.name},
+                    step=step,
+                    name=call.name,
+                    status="error",
+                )
+            )
+            outcomes[idx] = Message(
+                role="tool", content=text, tool_call_id=call.id, is_error=True
+            )
+            yield (
+                RunEvent(
+                    "approval_denied", step=step, name=call.name, detail=text
+                ),
+                None,
+            )
+
+    def _execute(self, call: ToolCall, step: int, trace: list[TraceEvent]) -> Message:
+        """Run one tool call; every failure becomes an error tool message."""
+        started = time.perf_counter()
+
+        def finish(msg: Message) -> Message:
+            self._durations[(step, call.id)] = round(
+                (time.perf_counter() - started) * 1000, 2
+            )
+            return msg
+
+        def fail(text: str) -> Message:
+            trace.append(
+                TraceEvent(
+                    "tool_error",
+                    f"{call.name}: {text}",
+                    {"tool": call.name},
+                    step=step,
+                    name=call.name,
+                    status="error",
+                )
+            )
+            return finish(
+                Message(role="tool", content=text, tool_call_id=call.id, is_error=True)
+            )
+
+        tool = self.registry.get(call.name)
+        if tool is None:
+            return fail(
+                f"error: unknown tool {call.name!r}. "
+                f"Available tools: {', '.join(self.registry.names())}"
+            )
+
+        error = tool.validate(call.arguments)
+        if error is not None:
+            return fail(f"error: invalid arguments for {call.name}: {error}")
+
+        key = _call_key(call.name, call.arguments)
+        if not tool.read_only:
+            with self._abandoned_lock:
+                earlier = self._abandoned.get(key)
+            if earlier is not None:
+                return fail(
+                    f"error: not executed. An identical call to {call.name} "
+                    "timed out earlier and was not cancelled; it "
+                    f"{earlier.status()}. Running it again could repeat "
+                    "its side effects, so identical retries of a timed-out "
+                    "call to a tool that is not read-only are refused. "
+                    "Check the outcome another way or report it."
+                )
+
+        try:
+            value = self._call_with_timeout(tool, call.arguments)
+        except _ToolTimeout as timeout:
+            if not tool.read_only:
+                with self._abandoned_lock:
+                    self._abandoned[key] = timeout.call
+            retry_note = (
+                "" if tool.read_only
+                else " An identical retry of this call will be refused."
+            )
+            return fail(
+                f"error: tool {call.name} timed out after "
+                f"{timeout.timeout_s}s. The call was not cancelled: it may "
+                "still be running, and its side effects may still happen."
+                + retry_note
+            )
+        except Exception as exc:  # tool bugs must not crash the loop
+            return fail(f"error: tool {call.name} raised {type(exc).__name__}: {exc}")
+
+        # A tool may return {"content": ..., "trace_data": {...}} to
+        # attach metadata to its trace span (used by sub-agent
+        # delegation to report the child's step count). Any other dict
+        # is JSON-serialized as the result, as before.
+        extra_span_data: dict[str, Any] = {}
+        if (
+            isinstance(value, dict)
+            and "content" in value
+            and set(value) <= {"content", "trace_data"}
+        ):
+            extra_span_data = dict(value.get("trace_data") or {})
+            value = value["content"]
+
+        if isinstance(value, str):
+            content = value
+        else:
+            content = json.dumps(value, ensure_ascii=False)
+
+        truncated = False
+        if len(content) > self.max_tool_result_chars:
+            original_len = len(content)
+            content = (
+                content[: self.max_tool_result_chars]
+                + f"\n... [truncated: tool result was {original_len} chars, "
+                f"limit is {self.max_tool_result_chars}]"
+            )
+            truncated = True
+
+        trace.append(
+            TraceEvent(
+                "tool_result",
+                f"{call.name} -> {content[:200]}",
+                {"tool": call.name, "truncated": truncated, **extra_span_data},
+                step=step,
+                name=call.name,
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+        )
+        return finish(Message(role="tool", content=content, tool_call_id=call.id))
+
+    def _call_with_timeout(self, tool: Tool, arguments: dict[str, Any]) -> Any:
+        """Run ``tool`` on a daemon thread and wait up to its timeout.
+
+        A daemon thread rather than a ThreadPoolExecutor worker:
+        executor workers are joined at interpreter exit, so one stuck
+        call would keep the whole process alive. On timeout the thread
+        is abandoned — not cancelled; Python has no way to do that —
+        and :class:`_ToolTimeout` carries its handle so the caller can
+        report it and refuse identical retries.
+        """
+        timeout = tool.timeout_s if tool.timeout_s is not None else self.tool_timeout_s
+        call = _ToolWorker(tool, arguments)
+        worker = threading.Thread(
+            target=call.run, name=f"tool-{tool.name}", daemon=True
+        )
+        worker.start()
+        if not call.done.wait(timeout):
+            raise _ToolTimeout(call, timeout)
+        if call.error is not None:
+            raise call.error
+        return call.value
+
+
+__all__ = ["ApprovalCallback", "ToolExecutor"]
