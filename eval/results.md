@@ -33,7 +33,8 @@ current tasks.
 
 ## Re-running the live eval
 
-One command, from the repository root, with `ollama serve` running and
+The step-by-step procedure, including which files to commit and which
+lines to update, is in `eval/RERUN.md`. In short: one command, from the repository root, with `ollama serve` running and
 the model pulled (`ollama pull qwen2.5:3b-instruct`):
 
 ```sh

@@ -106,7 +106,7 @@ eval/                tasks, scripted replay cassettes and baseline, results
 
 ## Status
 
-- **Tests: 354 (353 pass, 1 skipped** unless `TRAVEL_MCP_PROJECT_DIR`
+- **Tests: 364 (363 pass, 1 skipped** unless `TRAVEL_MCP_PROJECT_DIR`
   is set). No network, no LLM; seeded fuzz tests included. ruff and
   mypy are clean.
 - **Scripted replay gate (CI): 10/10.** Not a model result: the
