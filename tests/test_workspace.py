@@ -1,4 +1,4 @@
-"""Tests for the workspace sandbox tools (src/workspace_tools.py).
+"""Tests for the workspace sandbox tools (handwritten_agent_runtime/workspace_tools.py).
 
 The jail is the point: escapes via ``..``, absolute paths and symlinks
 must be rejected before the filesystem outside the root is touched.
@@ -12,9 +12,9 @@ import os
 
 import pytest
 
-from src.models import ScriptedModel
-from src.runtime import Agent
-from src.workspace_tools import WorkspaceError, build_workspace_registry
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent
+from handwritten_agent_runtime.workspace_tools import WorkspaceError, build_workspace_registry
 
 
 @pytest.fixture()

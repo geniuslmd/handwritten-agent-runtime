@@ -7,9 +7,9 @@ the same estimator), not any real tokenizer's counts.
 
 from __future__ import annotations
 
-from src.harness import run_suite
-from src.models import ScriptedModel
-from src.runtime import Agent, Message, ToolRegistry, estimate_tokens
+from handwritten_agent_runtime.harness import run_suite
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, Message, ToolRegistry, estimate_tokens
 
 LONG_USER_TEXT = "x" * 400  # ~100 estimated prompt tokens on its own
 
@@ -90,7 +90,7 @@ def test_budget_stop_is_checkpointed_and_resumable(tmp_path):
     assert result.stop_reason == "budget_exceeded"
     assert ckpt.exists()
 
-    from src.runtime import load_checkpoint
+    from handwritten_agent_runtime.runtime import load_checkpoint
 
     payload = load_checkpoint(ckpt)
     assert payload["stop_reason"] == "budget_exceeded"

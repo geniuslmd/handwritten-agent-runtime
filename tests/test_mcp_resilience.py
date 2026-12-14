@@ -1,4 +1,4 @@
-"""Tests for MCP crash resilience (src/mcp_client.py).
+"""Tests for MCP crash resilience (handwritten_agent_runtime/mcp_client.py).
 
 The fixture server (tests/fixture_mcp_unstable_server.py) dies
 mid-call, hangs forever, or exits before the handshake. The client
@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from src.mcp_client import McpError, McpStdioClient, register_mcp_tools
-from src.models import ScriptedModel
-from src.runtime import Agent, ToolRegistry
+from handwritten_agent_runtime.mcp_client import McpError, McpStdioClient, register_mcp_tools
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, ToolRegistry
 
 UNSTABLE_SERVER = Path(__file__).parent / "fixture_mcp_unstable_server.py"
 

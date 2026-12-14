@@ -1,7 +1,7 @@
 """Record a real Ollama run into a replay cassette.
 
 Runs one fixed short question against the live model with a
-:class:`~src.models.RecordingModel` wrapped around it and saves the
+:class:`~handwritten_agent_runtime.models.RecordingModel` wrapped around it and saves the
 cassette to ``eval/cassettes/ollama-calc-1.json``. The replay test
 (``tests/test_replay.py``) plays that cassette back fully offline
 and asserts the run reproduces exactly — so this live behaviour is
@@ -24,11 +24,9 @@ import sys
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from src.models import OllamaModel, RecordingModel  # noqa: E402
-from src.runtime import Agent  # noqa: E402
-from src.tools import build_registry  # noqa: E402
+from handwritten_agent_runtime.models import OllamaModel, RecordingModel
+from handwritten_agent_runtime.runtime import Agent
+from handwritten_agent_runtime.tools import build_registry
 
 MODEL = "qwen2.5:3b-instruct"
 BASE_URL = "http://127.0.0.1:11434"

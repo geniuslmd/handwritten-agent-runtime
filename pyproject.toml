@@ -13,8 +13,12 @@ license = { text = "MIT" }
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
-[tool.setuptools]
-packages = ["src"]
+[project.scripts]
+handwritten-agent = "handwritten_agent_runtime.cli:main"
+handwritten-agent-eval = "handwritten_agent_runtime.harness:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -74,7 +74,7 @@ Pydantic AI、MCP Python SDK、LangGraph）の README と機能一覧を読み�
 | MCP クライアントブリッジ | MCP Python SDK（initialize → tools/list → tools/call） | SDK を使わず JSON-RPC を手書きして stdio 接続。発見したツールを同じレジストリに登録し、ローカルツールと区別なく使える |
 | 構造化出力の検証 | Pydantic AI の型付き構造化出力 | 後述（pydantic には依存せず自前の schema-lite で代替） |
 
-### 実行パターン（`src/patterns.py`）
+### 実行パターン（`src/handwritten_agent_runtime/patterns.py`）
 
 核のループは ReAct の 1 形態しか持たない。その上に、フレームワークが
 別形態として扱う 3 つの実行パターンを構築した。
@@ -112,7 +112,7 @@ Pydantic AI、MCP Python SDK、LangGraph）の README と機能一覧を読み�
 拒否）、コールバックが無くチェックポイントがあれば一時停止、
 どちらも無ければ拒否（v1 の挙動）。
 
-### 構造化出力の検証（`src/validation.py`）
+### 構造化出力の検証（`src/handwritten_agent_runtime/validation.py`）
 
 `run(..., output_schema=...)` を渡すと、最終回答を JSON として
 パースし、自前の schema-lite（type / required / properties / items /
@@ -128,14 +128,14 @@ enum / minimum・maximum / 文字列長）で検証する。不合格なら検�
 `eval/results.md` の旅行エージェント初回記録）。それに対する
 仕組みを入れた（精度と再現率の両面から）。
 
-1. **動的 enum 制約**（`src/validation.py` の `enum_from`）:
+1. **動的 enum 制約**（`src/handwritten_agent_runtime/validation.py` の `enum_from`）:
    文字列フィールドの enum を schema に書き切らず、**今回のランの
    ツール結果に実際に現れた値の集合**に束縛する。例えば行程 JSON
    の路線名フィールドは、ツールが返した路線名しか取れない。捏造
    した路線名は検証エラーになり、既存の「エラー反馈→再試行」
    ループで直させる。束縛は `run(..., enum_bindings={"lines":
    抽出関数})` で渡し、抽出関数はツール結果テキスト群を受け取る。
-2. **接地検証**（`src/grounding.py`）: 最終回答から検証可能な
+2. **接地検証**（`src/handwritten_agent_runtime/grounding.py`）: 最終回答から検証可能な
    主張（「線」で終わる路線名、円・分・km 等の**単位付き数字**）
    を抽出し、そのランのツール結果テキストと 1 件ずつ照合する。
    `run(..., grounding="warn")` はレポートをトレース
@@ -181,7 +181,7 @@ enum / minimum・maximum / 文字列長）で検証する。不合格なら検�
 
 ## 運用まわり
 
-### 記録と再生（`src/models.py` の `RecordingModel` / `ReplayModel`）
+### 記録と再生（`src/handwritten_agent_runtime/models.py` の `RecordingModel` / `ReplayModel`）
 
 `RecordingModel` は他のモデルを包み、全リクエスト（メッセージ＋
 ツール仕様）とレスポンスを JSON カセットに記録する。
@@ -207,7 +207,7 @@ enum / minimum・maximum / 文字列長）で検証する。不合格なら検�
 停止もチェックポイントを残すので、予算を上げて再開できる。
 ハーネスのレポートにはタスクごとの平均推定トークン数が出る。
 
-### MCP サーバーの障害時（`src/mcp_client.py`）
+### MCP サーバーの障害時（`src/handwritten_agent_runtime/mcp_client.py`）
 
 MCP サーバーは他人のプロセスであり、途中で死ぬ・応答しなく
 なる・起動しない、があり得る。クライアントはそれらをすべて
@@ -229,7 +229,7 @@ MCP サーバーは他人のプロセスであり、途中で死ぬ・応答し�
 
 ## ツール
 
-### 同梱の 3 ツール（`src/tools.py`、オフライン・決定的）
+### 同梱の 3 ツール（`src/handwritten_agent_runtime/tools.py`、オフライン・決定的）
 
 1. **calculator** — 四則・累乗・括弧・単項マイナス、`sqrt/log/sin/cos/
    floor/ceil`、`pi/e`。**`eval()` は使わない**。AST を走査して
@@ -243,7 +243,7 @@ MCP サーバーは他人のプロセスであり、途中で死ぬ・応答し�
    ループ、ツール呼び出し、東京旅行、RAG 等）へのキーワード検索。
    トークン重なりでスコアリング。
 
-### ワークスペース・サンドボックスツール（`src/workspace_tools.py`）
+### ワークスペース・サンドボックスツール（`src/handwritten_agent_runtime/workspace_tools.py`）
 
 `list_dir` / `read_file` / `write_file` / `search_files` の 4 ツールを、
 設定したワークスペースルートに**投獄（jail）**して登録する。
@@ -266,7 +266,7 @@ MCP サーバーは他人のプロセスであり、途中で死ぬ・応答し�
   ネットワーク遮断はしない。モデルの暴走やプロンプトインジェ
   クションでファイルシステムを彷徨わせないための柵である。
 
-## 評価ハーネス（`src/harness.py`）
+## 評価ハーネス（`src/handwritten_agent_runtime/harness.py`）
 
 タスクはコードではなくデータ（`eval/tasks.json`）:
 `{id, prompt, tools, graders}`。グレーダーは合成可能で、
@@ -286,8 +286,8 @@ MCP サーバーは他人のプロセスであり、途中で死ぬ・応答し�
 トークン数の列が出る。
 
 ```bash
-.venv/bin/python -m src.harness --runs 3              # 実行し eval/report.md と結果 JSON を書く
-.venv/bin/python -m src.harness --runs 3 --baseline   # この実行を eval/baseline.json にスナップショット
+.venv/bin/python -m handwritten_agent_runtime.harness --runs 3              # 実行し eval/report.md と結果 JSON を書く
+.venv/bin/python -m handwritten_agent_runtime.harness --runs 3 --baseline   # この実行を eval/baseline.json にスナップショット
 ```
 
 - 通常実行はベースラインと比較し、**リグレッション（合格率が
@@ -302,17 +302,17 @@ MCP サーバーは他人のプロセスであり、途中で死ぬ・応答し�
 ```bash
 python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
-.venv/bin/python -m src.cli                    # スクリプトモデルの決定的デモ（トレース表示）
-.venv/bin/python -m src.cli --approval-demo    # 承認フックのデモ（標準入力で y/n）
-.venv/bin/python -m src.cli --ollama "12 * (3 + 4) は?"   # ローカル Ollama で実行
+.venv/bin/python -m handwritten_agent_runtime.cli                    # スクリプトモデルの決定的デモ（トレース表示）
+.venv/bin/python -m handwritten_agent_runtime.cli --approval-demo    # 承認フックのデモ（標準入力で y/n）
+.venv/bin/python -m handwritten_agent_runtime.cli --ollama "12 * (3 + 4) は?"   # ローカル Ollama で実行
 .venv/bin/python -m pytest -q                  # テスト
-.venv/bin/python -m src.harness --runs 3       # Ollama ライブ評価（要 ollama serve）
+.venv/bin/python -m handwritten_agent_runtime.harness --runs 3       # Ollama ライブ評価（要 ollama serve）
 .venv/bin/python examples/travel_agent.py      # 応用例: G2 の MCP サーバーを駆動
 .venv/bin/python examples/file_research.py     # 応用例: jail 内ファイル調査（スクリプト版）
 ```
 
 MCP サーバー側のツールも同じレジストリに混ぜられる
-（`src/mcp_client.py` の `register_mcp_tools`）。テストでは fixture の
+（`src/handwritten_agent_runtime/mcp_client.py` の `register_mcp_tools`）。テストでは fixture の
 MCP サーバーで検証し、加えて別プロジェクト（G2 の旅行エージェント）の
 FastMCP サーバー実物への接続テストも任意で走る。`examples/travel_agent.py`
 はその実物 2 サーバー（天気・路線・経路・運賃・予算）を本ランタイムから

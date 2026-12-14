@@ -15,14 +15,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.models import AlwaysToolModel, ScriptedModel
-from src.runtime import (
+from handwritten_agent_runtime.models import AlwaysToolModel, ScriptedModel
+from handwritten_agent_runtime.runtime import (
     Agent,
     Message,
     ToolRegistry,
     load_checkpoint,
 )
-from src.tools import build_registry
+from handwritten_agent_runtime.tools import build_registry
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -134,9 +134,8 @@ def test_resume_in_a_fresh_process(tmp_path):
     ckpt = _paused_run(tmp_path)
     code = (
         "import sys\n"
-        f"sys.path.insert(0, {str(PROJECT_ROOT)!r})\n"
-        "from src.models import ScriptedModel\n"
-        "from src.runtime import Agent, ToolRegistry\n"
+        "from handwritten_agent_runtime.models import ScriptedModel\n"
+        "from handwritten_agent_runtime.runtime import Agent, ToolRegistry\n"
         "registry = ToolRegistry()\n"
         "@registry.tool(approval_required=True)\n"
         "def delete_file(path: str) -> str:\n"

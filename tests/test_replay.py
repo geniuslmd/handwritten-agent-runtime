@@ -1,4 +1,4 @@
-"""Tests for trajectory record & replay (src/models.py).
+"""Tests for trajectory record & replay (handwritten_agent_runtime/models.py).
 
 A run recorded with RecordingModel can be played back with
 ReplayModel: the tool executions really happen again (they are
@@ -18,14 +18,14 @@ from pathlib import Path
 
 import pytest
 
-from src.models import (
+from handwritten_agent_runtime.models import (
     RecordingModel,
     ReplayMismatchError,
     ReplayModel,
     ScriptedModel,
 )
-from src.runtime import Agent, Message
-from src.tools import build_registry
+from handwritten_agent_runtime.runtime import Agent, Message
+from handwritten_agent_runtime.tools import build_registry
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 QUESTION = "What is 123 * 45 + 6? Use the calculator tool."

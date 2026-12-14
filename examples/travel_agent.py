@@ -16,7 +16,7 @@ including tool errors, e.g. the weather API rate-limiting the shared
 egress IP — is printed verbatim; nothing is dressed up.
 
 The main run uses the runtime's grounding check in "retry" mode
-(``src/grounding.py``): the final summary's verifiable claims
+(``handwritten_agent_runtime/grounding.py``): the final summary's verifiable claims
 (rail-line names, fares, minutes, distances) are checked against the
 tool results, and any claim that appears nowhere in them is fed back
 for one rewrite. A first version of this example let a summary ship
@@ -49,12 +49,10 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from src.grounding import GroundingConfig, extract_line_names  # noqa: E402
-from src.mcp_client import McpStdioClient, register_mcp_tools  # noqa: E402
-from src.models import OllamaModel  # noqa: E402
-from src.runtime import Agent, ToolRegistry, format_trace  # noqa: E402
+from handwritten_agent_runtime.grounding import GroundingConfig, extract_line_names
+from handwritten_agent_runtime.mcp_client import McpStdioClient, register_mcp_tools
+from handwritten_agent_runtime.models import OllamaModel
+from handwritten_agent_runtime.runtime import Agent, ToolRegistry, format_trace
 
 G2_ROOT = Path.home() / "workspace/projects/langgraph-mcp-travel-agent"
 G2_PYTHON = G2_ROOT / ".venv/bin/python"

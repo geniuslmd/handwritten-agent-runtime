@@ -1,4 +1,4 @@
-"""Tests for the eval harness (src/harness.py).
+"""Tests for the eval harness (handwritten_agent_runtime/harness.py).
 
 Every grader type gets a pass and a fail case against fabricated run
 results. The runner is tested with ScriptedModel: a passing task, a
@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.harness import (
+from handwritten_agent_runtime.harness import (
     compare_suites,
     grade_run,
     load_baseline,
@@ -21,8 +21,8 @@ from src.harness import (
     run_suite,
     save_baseline,
 )
-from src.models import ScriptedModel
-from src.runtime import Message, RunResult, ToolCall
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Message, RunResult, ToolCall
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -259,7 +259,7 @@ def test_report_renders_rates_and_regressions():
 
 def test_harness_cli_help_runs():
     proc = subprocess.run(
-        [sys.executable, "-m", "src.harness", "--help"],
+        [sys.executable, "-m", "handwritten_agent_runtime.harness", "--help"],
         capture_output=True, text=True, cwd=str(PROJECT_ROOT), timeout=60,
     )
     assert proc.returncode == 0

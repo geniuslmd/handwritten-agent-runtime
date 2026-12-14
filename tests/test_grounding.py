@@ -1,6 +1,6 @@
 """Tests for the anti-hallucination measures:
 
-- src/grounding.py — claim extraction and verification against the
+- handwritten_agent_runtime/grounding.py — claim extraction and verification against the
   tool-result corpus (a fabricated rail line / fare must be flagged;
   a faithful summary must pass).
 - The runtime's grounding modes — "warn" records the report without
@@ -14,9 +14,9 @@
 
 from __future__ import annotations
 
-from src.grounding import check_grounding, extract_line_names
-from src.models import ScriptedModel
-from src.runtime import Agent, ToolRegistry
+from handwritten_agent_runtime.grounding import check_grounding, extract_line_names
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, ToolRegistry
 
 CORPUS = [
     "新宿の路線: JR山手線、東京メトロ丸ノ内線、都営大江戸線",

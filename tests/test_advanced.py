@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from src.mcp_client import McpStdioClient, register_mcp_tools
-from src.models import ScriptedModel
-from src.runtime import Agent, TokenBudgetContextPolicy, ToolRegistry
-from src.tools import build_registry
+from handwritten_agent_runtime.mcp_client import McpStdioClient, register_mcp_tools
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, TokenBudgetContextPolicy, ToolRegistry
+from handwritten_agent_runtime.tools import build_registry
 
 FIXTURE_SERVER = Path(__file__).parent / "fixture_mcp_server.py"
 G2_ROOT = Path.home() / "workspace/projects/langgraph-mcp-travel-agent"

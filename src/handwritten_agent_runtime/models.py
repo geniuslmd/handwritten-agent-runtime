@@ -1,6 +1,6 @@
 """Model implementations for the hand-written runtime.
 
-Implementations of the ``Model`` protocol from :mod:`src.runtime`:
+Implementations of the ``Model`` protocol from :mod:`handwritten_agent_runtime.runtime`:
 
 - :class:`ScriptedModel` — deterministic; replays a fixed script of
   responses. Used by the tests and the offline demo so behaviour is

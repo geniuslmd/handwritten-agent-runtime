@@ -1,7 +1,7 @@
 """The three bundled tools: calculator, unit_convert, kb_search.
 
 All three are offline and deterministic. They are registered on a
-:class:`~src.runtime.ToolRegistry` via :func:`build_registry`.
+:class:`~handwritten_agent_runtime.runtime.ToolRegistry` via :func:`build_registry`.
 
 Note on the calculator: many tutorials implement it with a bare ``eval()``.
 This one deliberately does not — it walks the parsed AST and only allows a

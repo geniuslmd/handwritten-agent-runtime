@@ -2,7 +2,7 @@
 
 Four tools — ``list_dir``, ``read_file``, ``write_file``,
 ``search_files`` — registered into a normal
-:class:`~src.runtime.ToolRegistry` by :func:`build_workspace_registry`.
+:class:`~handwritten_agent_runtime.runtime.ToolRegistry` by :func:`build_workspace_registry`.
 
 The jail: every path a tool receives is resolved against the
 configured workspace root — ``..`` segments, absolute paths and

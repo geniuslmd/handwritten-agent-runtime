@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.tools import calculator, kb_search, unit_convert
+from handwritten_agent_runtime.tools import calculator, kb_search, unit_convert
 
 
 # calculator: happy paths ---------------------------------------------------

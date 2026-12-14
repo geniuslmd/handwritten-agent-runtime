@@ -1,10 +1,10 @@
 """Command-line demo for the hand-written agent runtime.
 
 Usage:
-    python -m src.cli
+    python -m handwritten_agent_runtime.cli
         Run the offline scripted scenario and print the full step trace.
 
-    python -m src.cli --ollama "What is 12 * (3 + 4)?"
+    python -m handwritten_agent_runtime.cli --ollama "What is 12 * (3 + 4)?"
         Run the same runtime against a local Ollama model.
 """
 

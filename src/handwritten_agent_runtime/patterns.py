@@ -1,6 +1,6 @@
 """Execution patterns built on top of the core loop.
 
-The core :class:`~src.runtime.Agent` implements one pattern — the
+The core :class:`~handwritten_agent_runtime.runtime.Agent` implements one pattern — the
 ReAct loop. This module adds three higher-level patterns that current
 frameworks treat as distinct execution shapes, each built *on* the core
 rather than inside it:
@@ -21,7 +21,7 @@ rather than inside it:
   delegation span carrying the child's step count.
 
 Everything here is standard library only, and every pattern records its
-own :class:`~src.runtime.TraceEvent` spans so a run stays auditable.
+own :class:`~handwritten_agent_runtime.runtime.TraceEvent` spans so a run stays auditable.
 """
 
 from __future__ import annotations
@@ -615,7 +615,7 @@ def make_delegate_tool(
     the parent survives.
 
     ``recorder``, when given, collects each child's
-    :class:`~src.runtime.RunResult` for inspection and testing.
+    :class:`~handwritten_agent_runtime.runtime.RunResult` for inspection and testing.
     """
     subset = ToolRegistry()
     for tool_name in allowed_tools:

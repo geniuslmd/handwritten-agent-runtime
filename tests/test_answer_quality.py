@@ -15,7 +15,7 @@ ungrounded and never counts toward the grounding rate.
 
 from __future__ import annotations
 
-from src.grounding import (
+from handwritten_agent_runtime.grounding import (
     GroundingConfig,
     check_coverage,
     check_grounding,
@@ -23,8 +23,8 @@ from src.grounding import (
     extract_english_line_names,
     required_line_names,
 )
-from src.models import ScriptedModel
-from src.runtime import Agent, ToolRegistry
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, ToolRegistry
 
 LINES = ["JR山手線", "東京メトロ丸ノ内線", "都営新宿線", "都営大江戸線"]
 

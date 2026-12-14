@@ -1,4 +1,4 @@
-"""Tests for the execution patterns in src/patterns.py:
+"""Tests for the execution patterns in handwritten_agent_runtime/patterns.py:
 
 plan-and-execute (happy path, one replan, unrecovered failure),
 evaluator-optimizer (pass, fail-then-pass, exhaustion, malformed
@@ -8,10 +8,10 @@ tool-subset enforcement, child failure surfacing).
 
 from __future__ import annotations
 
-from src.models import AlwaysToolModel, ScriptedModel
-from src.patterns import EvaluatorOptimizer, PlanExecutor, make_delegate_tool
-from src.runtime import Agent
-from src.tools import build_registry
+from handwritten_agent_runtime.models import AlwaysToolModel, ScriptedModel
+from handwritten_agent_runtime.patterns import EvaluatorOptimizer, PlanExecutor, make_delegate_tool
+from handwritten_agent_runtime.runtime import Agent
+from handwritten_agent_runtime.tools import build_registry
 
 
 def tool_messages(result):

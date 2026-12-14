@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-from src.models import ScriptedModel
+from handwritten_agent_runtime.models import ScriptedModel
 
 EXAMPLE = (
     Path(__file__).resolve().parent.parent / "examples" / "file_research.py"

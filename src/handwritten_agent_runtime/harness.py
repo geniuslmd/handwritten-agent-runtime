@@ -35,7 +35,7 @@ Graders (each returns pass/fail plus a human-readable reason):
   a rounded rendering like "3.11" fails a correct "3.10686")
 - ``grounding_rate`` — the fraction of the final answer's verifiable
   claims (rail-line names, unit-anchored numbers; see
-  :mod:`src.grounding`) that appear in the run's tool results is at
+  :mod:`handwritten_agent_runtime.grounding`) that appear in the run's tool results is at
   least ``min_rate``; optional ``claim_types`` restricts the kinds
 - ``coverage_rate`` — the recall twin: the fraction of *required
   points* present in the final answer is at least ``min_rate``.
@@ -64,7 +64,8 @@ The report also carries each task's average *estimated* token usage
 (the runtime's characters/4 estimate, summed over the run's model
 calls) — an accounting signal, not billing data.
 
-Baseline gate: ``python -m src.harness --baseline`` snapshots the
+Baseline gate: ``handwritten-agent-eval --baseline`` (or ``python -m
+handwritten_agent_runtime.harness --baseline``) snapshots the
 current results to ``eval/baseline.json``. A normal run compares
 against the baseline, lists regressions (pass rate dropped) and
 improvements, and exits non-zero when regressions exist — so the
@@ -92,9 +93,6 @@ from .grounding import (
 from .models import OllamaModel
 from .runtime import Agent, RunResult, ToolRegistry
 from .tools import build_registry, calculator
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 
 # ---------------------------------------------------------------------------
 # Grades
@@ -801,19 +799,19 @@ def load_tasks(path: str | Path) -> tuple[list[dict], Optional[str]]:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="src.harness",
+        prog="handwritten_agent_runtime.harness",
         description="Run the eval suite (tasks as data) with a baseline gate.",
     )
-    parser.add_argument("--tasks", default=str(PROJECT_ROOT / "eval/tasks.json"))
+    parser.add_argument("--tasks", default="eval/tasks.json")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--model", default="qwen2.5:3b-instruct",
                         help="Ollama model name")
-    parser.add_argument("--report", default=str(PROJECT_ROOT / "eval/report.md"))
+    parser.add_argument("--report", default="eval/report.md")
     parser.add_argument(
-        "--results", default=str(PROJECT_ROOT / "eval/harness_results.json")
+        "--results", default="eval/harness_results.json"
     )
     parser.add_argument(
-        "--baseline-file", default=str(PROJECT_ROOT / "eval/baseline.json")
+        "--baseline-file", default="eval/baseline.json"
     )
     parser.add_argument(
         "--baseline",

@@ -6,9 +6,9 @@ involved; the loop's behaviour is fully reproducible.
 
 from __future__ import annotations
 
-from src.models import AlwaysToolModel, ScriptedModel
-from src.runtime import Agent, ToolRegistry
-from src.tools import build_registry
+from handwritten_agent_runtime.models import AlwaysToolModel, ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, ToolRegistry
+from handwritten_agent_runtime.tools import build_registry
 
 
 def make_agent(script, **kwargs) -> Agent:

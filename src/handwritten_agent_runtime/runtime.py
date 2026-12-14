@@ -29,7 +29,7 @@ scratch with the standard library only:
   possibly in a fresh process.
 - **Structured output** — ``run(..., output_schema=...)`` validates the
   model's final answer as JSON against a hand-rolled schema-lite (see
-  :mod:`src.validation`); failures are fed back for a bounded number of
+  :mod:`handwritten_agent_runtime.validation`); failures are fed back for a bounded number of
   retries, then the run stops as ``output_validation_failed``. Schema
   fields may use a *dynamic enum* (``enum_from`` + ``enum_bindings``):
   the allowed values are computed from this run's tool results, so a
@@ -37,8 +37,8 @@ scratch with the standard library only:
 - **Grounding check** — ``run(..., grounding="warn" | "retry")``
   extracts the verifiable claims of the final answer (rail-line names
   in Japanese and English, unit-anchored numbers) and checks each
-  against the run's tool results (see :mod:`src.grounding`). ``warn``
-  records a :class:`~src.grounding.GroundingReport` in the trace and
+  against the run's tool results (see :mod:`handwritten_agent_runtime.grounding`). ``warn``
+  records a :class:`~handwritten_agent_runtime.grounding.GroundingReport` in the trace and
   on the result; ``retry`` additionally feeds the ungrounded claims
   back and lets the model rewrite its answer once.
 - **Coverage check** — grounding's recall twin. ``run(...,

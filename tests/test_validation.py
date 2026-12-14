@@ -1,12 +1,12 @@
-"""Tests for structured output validation (src/validation.py + the
+"""Tests for structured output validation (handwritten_agent_runtime/validation.py + the
 runtime's output_schema feedback loop)."""
 
 from __future__ import annotations
 
-from src.models import ScriptedModel
-from src.runtime import Agent
-from src.tools import build_registry
-from src.validation import validate_output, validate_value
+from handwritten_agent_runtime.models import ScriptedModel
+from handwritten_agent_runtime.runtime import Agent
+from handwritten_agent_runtime.tools import build_registry
+from handwritten_agent_runtime.validation import validate_output, validate_value
 
 SCHEMA = {
     "type": "object",
@@ -122,7 +122,7 @@ def test_structured_output_exhaustion_stops_with_errors():
 
 
 def test_resolve_enum_bindings_from_corpus():
-    from src.validation import resolve_enum_bindings
+    from handwritten_agent_runtime.validation import resolve_enum_bindings
 
     schema = {
         "type": "object",
@@ -147,7 +147,7 @@ def test_resolve_enum_bindings_from_corpus():
 def test_resolve_enum_bindings_unknown_name_raises():
     import pytest
 
-    from src.validation import resolve_enum_bindings
+    from handwritten_agent_runtime.validation import resolve_enum_bindings
 
     with pytest.raises(ValueError):
         resolve_enum_bindings({"enum_from": "nope"}, {}, ["corpus"])
@@ -159,7 +159,7 @@ def test_unresolved_enum_from_is_a_validation_error():
 
 
 def test_dynamic_enum_accepts_bound_value_rejects_fabricated():
-    from src.validation import resolve_enum_bindings
+    from handwritten_agent_runtime.validation import resolve_enum_bindings
 
     resolved = resolve_enum_bindings(
         {"type": "string", "enum_from": "lines"},

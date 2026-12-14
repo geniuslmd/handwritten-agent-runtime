@@ -22,9 +22,9 @@ import random
 
 import pytest
 
-from src.grounding import check_coverage, check_grounding, extract_claims
-from src.tools import calculator
-from src.validation import validate_value
+from handwritten_agent_runtime.grounding import check_coverage, check_grounding, extract_claims
+from handwritten_agent_runtime.tools import calculator
+from handwritten_agent_runtime.validation import validate_value
 
 # calculator ---------------------------------------------------------------------
 

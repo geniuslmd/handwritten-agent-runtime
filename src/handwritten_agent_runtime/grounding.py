@@ -54,8 +54,8 @@ in the books, nothing more.
 Used three ways: directly (:func:`check_grounding`,
 :func:`check_coverage`), inside the runtime
 (``run(..., grounding="warn" | "retry", required_points=...)`` — see
-:mod:`src.runtime`), and as harness graders (``grounding_rate`` and
-``coverage_rate`` in :mod:`src.harness`).
+:mod:`handwritten_agent_runtime.runtime`), and as harness graders (``grounding_rate`` and
+``coverage_rate`` in :mod:`handwritten_agent_runtime.harness`).
 """
 
 from __future__ import annotations

@@ -20,14 +20,11 @@ from __future__ import annotations
 
 import argparse
 import shutil
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from src.models import OllamaModel, ScriptedModel  # noqa: E402
-from src.runtime import Agent, RunResult, format_trace  # noqa: E402
-from src.workspace_tools import build_workspace_registry  # noqa: E402
+from handwritten_agent_runtime.models import OllamaModel, ScriptedModel
+from handwritten_agent_runtime.runtime import Agent, RunResult, format_trace
+from handwritten_agent_runtime.workspace_tools import build_workspace_registry
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixture_workspace"
 

@@ -7,7 +7,7 @@ SDK — to use tools from an external MCP server inside this runtime:
 
 Messages are newline-delimited JSON-RPC 2.0, as MCP's stdio transport
 specifies. Discovered tools are registered into a
-:class:`~src.runtime.ToolRegistry` with their server-provided
+:class:`~handwritten_agent_runtime.runtime.ToolRegistry` with their server-provided
 ``inputSchema``, so the agent loop cannot tell them apart from local
 tools — except that calls are serialized with a lock, because one stdio
 pipe is a single conversation.
