@@ -5,6 +5,7 @@ Fisher exact test and the comparison against a baseline.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -16,26 +17,63 @@ if TYPE_CHECKING:
 
 BASELINE_FORMAT = "handwritten-agent-eval-baseline/2"
 
-# The sources whose behaviour decides pass/fail. Their hash is the
-# grader version a baseline records.
-_GRADER_SOURCES = (
-    Path(__file__).with_name("graders.py"),
-    Path(__file__).parent.parent / "grounding.py",
-    Path(__file__).parent.parent / "grounding_rail.py",
-)
+_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+_GRADERS_MODULE = Path(__file__).resolve().with_name("graders.py")
+
+
+def _module_file(base: Path, dotted: str) -> Path | None:
+    """The package file for ``dotted`` relative to directory ``base``."""
+    target = base.joinpath(*dotted.split(".")) if dotted else base
+    for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+        if candidate.is_file() and _PACKAGE_ROOT in candidate.parents:
+            return candidate
+    return None
+
+
+def grader_sources() -> list[Path]:
+    """``harness/graders.py`` and every package module it imports,
+    directly or transitively (relative imports, found by parsing the
+    sources). Today that is most of the runtime: the graders use the
+    grounding engine and vocabularies, the calculator (``tools.py``)
+    and ``RunResult``, whose module imports the loop, validation,
+    execution, checkpoints and the rest."""
+    seen: set[Path] = set()
+    todo = [_GRADERS_MODULE]
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or node.level == 0:
+                continue
+            base = path.parent
+            for _ in range(node.level - 1):
+                base = base.parent
+            found = _module_file(base, node.module or "")
+            if found is not None:
+                todo.append(found)
+            for alias in node.names:  # "from . import module"
+                name = f"{node.module}.{alias.name}" if node.module else alias.name
+                sub = _module_file(base, name)
+                if sub is not None:
+                    todo.append(sub)
+    return sorted(seen, key=lambda p: p.relative_to(_PACKAGE_ROOT).as_posix())
 
 
 def grader_version() -> str:
-    """SHA-256 (first 16 hex digits) of the grader sources: the
-    graders and the grounding engine and vocabularies they use.
+    """SHA-256 (first 16 hex digits) over :func:`grader_sources`.
 
-    Any edit to them, a comment included, changes it, so a baseline
-    records exactly which grading code produced its pass counts.
-    Line endings are normalised, so a CRLF checkout hashes the same.
+    Any edit to those files, a comment included, changes it, so a
+    baseline records exactly which code produced its pass counts.
+    Paths are hashed relative to the package and line endings are
+    normalised, so a CRLF checkout or another install location hashes
+    the same.
     """
     digest = hashlib.sha256()
-    for path in _GRADER_SOURCES:
-        digest.update(path.name.encode("utf-8") + b"\0")
+    for path in grader_sources():
+        digest.update(path.relative_to(_PACKAGE_ROOT).as_posix().encode("utf-8") + b"\0")
         digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()[:16]
 

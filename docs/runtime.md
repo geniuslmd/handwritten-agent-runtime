@@ -20,7 +20,8 @@ section names the tests that back it.
   `tests/test_tool_failures.py`.
 - **Stopping is a state.** A run ends with a `stop_reason`:
   `final_answer`, `max_steps`, `model_error`, `awaiting_approval`,
-  `output_validation_failed` or `budget_exceeded`. Invalid *input* to
+  `output_validation_failed`, `budget_exceeded` or `checkpoint_error`
+  (see below). Invalid *input* to
   `resume()` (a malformed or already-resumed checkpoint, unknown
   approval keys) raises before the run starts.
 - **Call ids are unique.** Approval decisions and tool results are
@@ -127,21 +128,46 @@ continues it from a fresh `Agent`, in the same or another process.
 - **Every `False` is honoured**, also for a call whose tool does not
   require approval; the model is told the approver denied it.
 - **A checkpoint resumes once.** Before any pending call runs, the
-  file is claimed by renaming it to `<name>.consumed` (`os.replace`,
-  atomic). Of two racing resumes exactly one wins; the other, and any
-  later resume of the same path, raises `CheckpointError`. If the file
-  was rewritten between loading and claiming, the claim is refused.
-- **Something is always left to resume.** A checkpointed run writes an
+  file is claimed by renaming it to
+  `<name>.consumed-<UTC time>-<random>` (`os.replace`, atomic). Of two
+  racing resumes exactly one wins; the other, and any later resume of
+  the same path, raises `CheckpointError`. If the file was rewritten
+  between loading and claiming, the claim is refused. Every claim gets
+  a new name, so consumed copies are kept as an audit trail and never
+  overwritten; delete them when you no longer need them.
+- **Checkpoints after every tool turn.** A checkpointed run writes an
   `in_progress` checkpoint after every tool turn (the resumed calls
   included: nothing pending, results recorded), and a `model_error`
   checkpoint when the model fails. If the model goes down, or the
-  process is interrupted, right after an approved call ran, resuming
-  continues with the model and does not run that call again. Pauses,
+  process is interrupted, after a tool turn, resuming continues with
+  the model and does not run that turn's calls again. Pauses,
   `max_steps` and budget stops write a checkpoint too (resume with more
   allowance); a run that ends (final answer, failed output validation)
-  removes its checkpoint so it cannot be replayed into a second run.
-  A crash *during* a tool turn leaves the previous checkpoint: the
-  calls of that turn may or may not have run.
+  removes its checkpoint, but only one it wrote itself.
+- **An in-progress checkpoint belongs to its run.** Every checkpoint
+  records its owner (host, pid, run id). Resuming an `in_progress`
+  checkpoint is refused while its owner is alive: a run in this process
+  that has not finished, or a live pid on this host. It is also refused
+  when liveness cannot be checked (another host, no owner recorded,
+  Windows) unless you pass `resume(..., force=True)`. A pid reused by an
+  unrelated process reads as alive; `force=True` overrides that too.
+  Paused, `max_steps`, budget and `model_error` checkpoints are written
+  when the run stops, so they need no owner check.
+- **What is not guaranteed.** A crash *during* a tool turn leaves the
+  previous checkpoint: resuming it re-runs the model from before that
+  turn, and the model may request (and run) the same calls again.
+  Exactly-once holds for calls whose turn completed, not for an
+  interrupted turn.
+- **Checkpoint paths are checked early.** The constructor raises
+  `ValueError` if the checkpoint path is not writable, or if it holds a
+  file that is not a checkpoint (it would be overwritten). A write that
+  still fails mid-run (disk full, permissions changed) stops the run as
+  `checkpoint_error`, with a `checkpoint_error` trace event, instead of
+  raising after the tool ran. After a tool turn, the run stops before
+  the next model call, so no tool runs that a resume would not know
+  about; the last checkpoint on disk then predates that turn. A failed
+  pause checkpoint also stops as `checkpoint_error`, with the pending
+  calls in `RunResult.pending_calls`.
 - Checkpoints are **validated on load** (`CheckpointError`): version,
   types, roles, usage counters, and that every pending call is an
   unanswered tool call of the final assistant message exactly as the
@@ -155,7 +181,7 @@ pending call before it is approved. Keep checkpoints where only the
 approver can write.
 
 Tests: `tests/test_checkpoint.py`, `tests/test_checkpoint_safety.py`,
-`tests/test_resume_once.py`.
+`tests/test_resume_once.py`, `tests/test_checkpoint_ownership.py`.
 
 ## Usage and budgets
 

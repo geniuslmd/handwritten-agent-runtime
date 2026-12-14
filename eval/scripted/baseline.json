@@ -1,8 +1,8 @@
 {
   "format": "handwritten-agent-eval-baseline/2",
   "model": "replay/scripted",
-  "grader_version": "df256dff686e4207",
-  "created_at": "2026-12-14T08:20:28.811610+00:00",
+  "grader_version": "7a8e9b6f49563d4d",
+  "created_at": "2026-12-14T08:36:50.945313+00:00",
   "runs_per_task": 1,
   "deterministic": true,
   "tasks": {

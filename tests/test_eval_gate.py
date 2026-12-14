@@ -246,18 +246,33 @@ def test_a_baseline_from_other_grading_code_is_refused(paths):
     assert "grading code changed" in paths["report"].read_text(encoding="utf-8")
 
 
+def test_grader_version_covers_everything_the_graders_import():
+    from handwritten_agent_runtime.harness import gate
+
+    names = {p.relative_to(gate._PACKAGE_ROOT).as_posix() for p in gate.grader_sources()}
+    # direct and transitive dependencies of the graders
+    assert {"harness/graders.py", "grounding.py", "grounding_rail.py",
+            "tools.py", "validation.py", "runtime.py"} <= names
+    # the CLI and report do not decide pass/fail
+    assert not names & {"harness/cli.py", "harness/report.py", "mcp_client.py"}
+
+
 def test_grader_version_follows_the_grading_sources(monkeypatch, tmp_path):
     from handwritten_agent_runtime.harness import gate
 
-    before = gate.grader_version()
+    root = tmp_path / "pkg"
     copies = []
-    for source in gate._GRADER_SOURCES:
-        copy = tmp_path / source.name
+    for source in gate.grader_sources():
+        copy = root / source.relative_to(gate._PACKAGE_ROOT)
+        copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes(source.read_bytes())
         copies.append(copy)
-    monkeypatch.setattr(gate, "_GRADER_SOURCES", tuple(copies))
-    assert gate.grader_version() == before
-    copies[0].write_bytes(copies[0].read_bytes() + b"\n# loosened\n")
+    before = gate.grader_version()
+    monkeypatch.setattr(gate, "_PACKAGE_ROOT", root)
+    monkeypatch.setattr(gate, "grader_sources", lambda: copies)
+    assert gate.grader_version() == before  # the location does not matter
+    tools = next(c for c in copies if c.name == "tools.py")
+    tools.write_bytes(tools.read_bytes() + b"\n# changed calculator\n")
     assert gate.grader_version() != before
 
 

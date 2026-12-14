@@ -146,8 +146,11 @@ def test_checkpoint_is_replaced_atomically(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "replace", crash)
     agent = Agent(model=ScriptedModel(["done"]), registry=_registry(log))
-    with pytest.raises(OSError, match="simulated crash"):
-        agent.resume(ckpt)  # no decisions -> pauses again -> rewrites
+    result = agent.resume(ckpt)  # no decisions -> pauses again -> rewrites
+    # the failed write is a documented stop, not an exception
+    assert result.stop_reason == "checkpoint_error"
+    assert any(e.kind == "checkpoint_error" and "simulated crash" in e.detail
+               for e in result.trace)
     # the old checkpoint is intact and still loads; no temp file is left
     assert ckpt.read_text(encoding="utf-8") == before
     load_checkpoint(ckpt)

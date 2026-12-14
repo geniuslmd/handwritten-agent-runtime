@@ -35,4 +35,8 @@ def test_scripted_replay_gate_passes(tmp_path):
             "--report", str(tmp_path / "report.md"),
         ]
     )
-    assert code == 0, (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert code == 0, (
+        "the scripted gate failed; if the change under src/ was intended, "
+        "re-create the baseline with `python eval/record_scripted.py`\n"
+        + (tmp_path / "report.md").read_text(encoding="utf-8")
+    )

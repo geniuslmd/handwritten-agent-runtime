@@ -35,8 +35,12 @@ Plain `handwritten-agent-eval` then compares against the baseline.
 results file:
 
 - the **model label** (`ollama/<model>`, `replay/<source>`);
-- the **grader version**: a hash of the grading code (graders,
-  grounding engine, rail vocabulary);
+- the **grader version**: a hash of `harness/graders.py` and every
+  package module it imports, directly or transitively, found by
+  parsing the sources (`grader_sources()`). That covers the grounding
+  engine and vocabularies, the calculator (`tools.py`), `validation.py`
+  and the loop (`runtime.py` and its imports); not the CLI, report,
+  MCP client or model adapters;
 - per task, a SHA-256 **fingerprint** of the task definition (prompt,
   tools, step budget, graders, system prompt) and the pass counts.
 
@@ -69,9 +73,10 @@ are recorded by `eval/record_scripted.py` from **hand-written
 the real runtime, tools and graders, and are labelled
 `"source": "scripted"`. Replay is deterministic, so any drop fails, and
 a runtime change that alters what the model would be sent fails strict
-replay. A change to the grading code changes the grader version, so
-the scripted baseline must be re-created (`python
-eval/record_scripted.py`) in the same commit. This checks the runtime,
+replay. Because the grader version covers the loop as well, most
+changes under `src/` change it; re-create the scripted baseline with
+`python eval/record_scripted.py` in the same commit (the gate exits 2
+and says so otherwise). This checks the runtime,
 tools and graders; it says nothing about any real model.
 
 ## Record and replay (`models.py`)

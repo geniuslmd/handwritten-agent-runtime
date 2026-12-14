@@ -1,10 +1,15 @@
-"""Checkpoint files: validation on load, atomic writes."""
+"""Checkpoint files: validation on load, atomic writes, claiming, and
+the owner of an in-progress checkpoint."""
 
 from __future__ import annotations
 
+import glob
 import json
 import os
+import socket
 import tempfile
+import time
+import uuid
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -112,6 +117,9 @@ def validate_checkpoint(data: Any) -> dict[str, Any]:
             or not duration >= 0
         ):
             raise CheckpointError("usage.duration_ms must be a non-negative number")
+    owner = data.get("owner")
+    if owner is not None and not isinstance(owner, dict):
+        raise CheckpointError("owner must be an object or null")
     pending = data.get("pending_calls", [])
     if not isinstance(pending, list):
         raise CheckpointError("pending_calls must be a list")
@@ -159,11 +167,13 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
     fails :func:`validate_checkpoint`.
     """
     path = Path(path)
-    if not path.exists() and consumed_path(path).exists():
-        raise CheckpointError(
-            f"checkpoint {path} was already resumed; a checkpoint can be "
-            f"resumed once (the consumed copy is {consumed_path(path).name})"
-        )
+    if not path.exists():
+        copies = consumed_copies(path)
+        if copies:
+            raise CheckpointError(
+                f"checkpoint {path} was already resumed; a checkpoint can be "
+                f"resumed once (the consumed copy is {copies[-1].name})"
+            )
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -171,25 +181,32 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
     return validate_checkpoint(data)
 
 
-def consumed_path(path: str | Path) -> Path:
-    """Where :func:`claim_checkpoint` moves a checkpoint it resumes."""
+def consumed_copies(path: str | Path) -> list[Path]:
+    """The consumed copies of ``path`` left by earlier resumes, oldest
+    first (their names sort by claim time)."""
     path = Path(path)
-    return path.with_name(path.name + ".consumed")
+    return sorted(path.parent.glob(glob.escape(path.name) + ".consumed-*"))
+
+
+def _new_consumed_path(path: Path) -> Path:
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    return path.with_name(f"{path.name}.consumed-{stamp}-{uuid.uuid4().hex[:8]}")
 
 
 def claim_checkpoint(path: str | Path, loaded: dict[str, Any]) -> Path:
     """Take a checkpoint out of circulation before resuming it.
 
-    The file is renamed to :func:`consumed_path` with ``os.replace``,
-    which is atomic: when several resumes race, exactly one rename
-    succeeds and the others get :class:`CheckpointError`, so pending
-    tool calls run at most once. ``loaded`` is the content the caller
-    read earlier; if the claimed file differs (it was rewritten in
-    between), the claim is undone where possible and refused. Returns
-    the consumed path.
+    The file is renamed to ``<name>.consumed-<UTC time>-<random>`` with
+    ``os.replace``, which is atomic: when several resumes race, exactly
+    one rename succeeds and the others get :class:`CheckpointError`, so
+    pending tool calls run at most once. Each claim gets a new name, so
+    an earlier consumed copy is never overwritten; they are kept as an
+    audit trail. ``loaded`` is the content the caller read earlier; if
+    the claimed file differs (it was rewritten in between), the claim is
+    undone where possible and refused. Returns the consumed path.
     """
     path = Path(path)
-    claimed = consumed_path(path)
+    claimed = _new_consumed_path(path)
     try:
         os.replace(path, claimed)
     except FileNotFoundError:
@@ -212,6 +229,78 @@ def claim_checkpoint(path: str | Path, loaded: dict[str, Any]) -> Path:
             "load it again"
         )
     return claimed
+
+
+# -- ownership of in-progress checkpoints ----------------------------------
+
+# Run ids of runs executing in this process right now.
+_ACTIVE_RUNS: set[str] = set()
+
+
+def new_owner() -> dict[str, Any]:
+    """Identity of a run, recorded in every checkpoint it writes."""
+    return {
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+        "run_id": uuid.uuid4().hex,
+    }
+
+
+def owner_alive(owner: Any) -> bool | None:
+    """Is the run that wrote a checkpoint still running?
+
+    True or False when it can be told: the run is in this process (its
+    run id is active or not), or in another process on this host (the
+    pid exists or not; a reused pid reads as alive). None when it
+    cannot: no owner recorded, another host, or Windows, where probing
+    a pid with ``os.kill`` would terminate it.
+    """
+    if not isinstance(owner, dict) or owner.get("host") != socket.gethostname():
+        return None
+    pid = owner.get("pid")
+    if not _is_int(pid) or pid <= 0:
+        return None
+    if pid == os.getpid():
+        return owner.get("run_id") in _ACTIVE_RUNS
+    if os.name == "nt":
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def check_checkpoint_path(path: str | Path) -> None:
+    """Fail early (``ValueError``) when checkpoints cannot be written to
+    ``path``: its nearest existing ancestor is not a writable directory,
+    or ``path`` holds a file that is not a checkpoint, which the run
+    would overwrite."""
+    target = Path(path)
+    if target.exists():
+        if not target.is_file():
+            raise ValueError(f"checkpoint path {target} is not a file")
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            data = None
+        if not (isinstance(data, dict) and data.get("version") == CHECKPOINT_VERSION):
+            raise ValueError(
+                f"checkpoint path {target} holds a file that is not a "
+                "checkpoint; refusing to overwrite it"
+            )
+    parent = target.absolute().parent
+    while not parent.exists():
+        parent = parent.parent
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        raise ValueError(
+            f"checkpoint path {target} is not writable ({parent} is not a "
+            "writable directory)"
+        )
 
 
 def write_checkpoint_file(path: str | Path, payload: dict[str, Any]) -> None:
@@ -246,8 +335,11 @@ __all__ = [
     "CHECKPOINT_VERSION",
     "CheckpointError",
     "claim_checkpoint",
-    "consumed_path",
+    "check_checkpoint_path",
+    "consumed_copies",
     "load_checkpoint",
+    "new_owner",
+    "owner_alive",
     "validate_checkpoint",
     "write_checkpoint_file",
 ]
