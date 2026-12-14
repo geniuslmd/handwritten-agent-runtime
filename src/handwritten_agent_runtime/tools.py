@@ -7,6 +7,13 @@ Note on the calculator: many tutorials implement it with a bare ``eval()``.
 This one deliberately does not — it walks the parsed AST and only allows a
 whitelist of operators, functions and constants, so strings like
 ``__import__('os')`` are rejected structurally, not by string filtering.
+Integer arithmetic is exact (``123456789*987654321`` is
+121932631112635269, not a rounded float), up to ``MAX_INT_DIGITS``
+digits; as soon as a float is involved (a decimal literal, ``sqrt``,
+``pi``) the arithmetic is IEEE-754 double precision, so ``0.1+0.2`` is
+0.30000000000000004. Errors are ``ValueError`` (rejected input; results
+that are complex, infinite or too large; bad function calls) or
+``ArithmeticError`` (division by zero, float overflow).
 """
 
 from __future__ import annotations
@@ -14,6 +21,8 @@ from __future__ import annotations
 import ast
 import math
 import re
+from fractions import Fraction
+from typing import Any, Callable, Union
 
 from .runtime import ToolRegistry
 
@@ -21,34 +30,72 @@ from .runtime import ToolRegistry
 # calculator — safe AST evaluator
 # --------------------------------------------------------------------------
 
-_BIN_OPS = {
+Number = Union[int, float]
+
+
+def _true_divide(a: Number, b: Number) -> Number:
+    """``a / b``; exact for ints that divide evenly, correctly rounded
+    (via :class:`~fractions.Fraction`) for other int pairs."""
+    if isinstance(a, int) and isinstance(b, int):
+        if b == 0:
+            raise ZeroDivisionError("division by zero")
+        if a % b == 0:
+            return a // b
+        return float(Fraction(a, b))
+    return a / b
+
+
+_BIN_OPS: dict[type, Callable[[Number, Number], Any]] = {
     ast.Add: lambda a, b: a + b,
     ast.Sub: lambda a, b: a - b,
     ast.Mult: lambda a, b: a * b,
-    ast.Div: lambda a, b: a / b,
+    ast.Div: _true_divide,
     ast.FloorDiv: lambda a, b: a // b,
     ast.Mod: lambda a, b: a % b,
     ast.Pow: lambda a, b: a**b,
 }
 
-_UNARY_OPS = {
+_UNARY_OPS: dict[type, Callable[[Number], Number]] = {
     ast.UAdd: lambda a: +a,
     ast.USub: lambda a: -a,
 }
 
-_FUNCTIONS = {
+
+def _floor(x: Number) -> Number:
+    # A float this large is already integral, and its exact integer
+    # value would print digits the input never had ("floor(1e300)"):
+    # keep it a float.
+    if isinstance(x, float) and abs(x) >= _EXACT_FLOAT_LIMIT:
+        return x
+    return math.floor(x)
+
+
+def _ceil(x: Number) -> Number:
+    if isinstance(x, float) and abs(x) >= _EXACT_FLOAT_LIMIT:
+        return x
+    return math.ceil(x)
+
+
+_FUNCTIONS: dict[str, Callable[..., Number]] = {
     "sqrt": math.sqrt,
     "log": math.log,
     "sin": math.sin,
     "cos": math.cos,
-    "floor": math.floor,
-    "ceil": math.ceil,
+    "floor": _floor,
+    "ceil": _ceil,
     "abs": abs,
 }
 
 _CONSTANTS = {"pi": math.pi, "e": math.e}
 
 MAX_EXPONENT = 1000
+# Integer results are exact, up to this many decimal digits (Python's
+# own default limit for converting an int to text).
+MAX_INT_DIGITS = 4300
+_MAX_INT_BITS = int(MAX_INT_DIGITS * math.log2(10)) + 1
+# Above 2**53 not every integer is a float; integral floats this large
+# are printed in float notation, not as a long run of exact digits.
+_EXACT_FLOAT_LIMIT = 2.0**53
 
 # A numeric literal glued to a following name ("1if", "12in", "0x1for").
 # Python's parser accepts some of these with a SyntaxWarning ("invalid
@@ -80,29 +127,57 @@ def _glued_literal(expression: str) -> str | None:
     return None
 
 
-def _eval_node(node: ast.AST) -> float:
+def _check_int_size(value: Number) -> Number:
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        raise ValueError(f"integer result has more than {MAX_INT_DIGITS} digits")
+    return value
+
+
+def _check_operands(op_type: type, left: Number, right: Number) -> None:
+    """Refuse operations whose result would be absurdly large *before*
+    computing it."""
+    if op_type is ast.Pow:
+        if abs(right) > MAX_EXPONENT:
+            raise ValueError(f"exponent too large: |{right}| > {MAX_EXPONENT}")
+        if isinstance(left, int) and isinstance(right, int) and right > 0:
+            if (abs(left).bit_length() - 1) * right > _MAX_INT_BITS:
+                raise ValueError(
+                    f"integer result has more than {MAX_INT_DIGITS} digits"
+                )
+    elif op_type is ast.Mult and isinstance(left, int) and isinstance(right, int):
+        if left.bit_length() + right.bit_length() - 1 > _MAX_INT_BITS:
+            raise ValueError(f"integer result has more than {MAX_INT_DIGITS} digits")
+
+
+def _real(value: Any) -> Number:
+    """Accept int/float results; anything else (complex) is a ValueError."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("result is not a real number")
+    return _check_int_size(value)
+
+
+def _eval_node(node: ast.AST) -> Number:
+    """Evaluate a whitelisted AST. Ints stay exact ints; anything
+    involving a float is IEEE-754 double arithmetic."""
     if isinstance(node, ast.Expression):
         return _eval_node(node.body)
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise ValueError(f"only numeric literals are allowed, got {node.value!r}")
-        return float(node.value)
+        return _check_int_size(node.value)
     if isinstance(node, ast.BinOp):
         op_type = type(node.op)
         if op_type not in _BIN_OPS:
             raise ValueError(f"operator not allowed: {op_type.__name__}")
         left = _eval_node(node.left)
         right = _eval_node(node.right)
-        if op_type is ast.Pow and abs(right) > MAX_EXPONENT:
-            raise ValueError(
-                f"exponent too large: |{right}| > {MAX_EXPONENT}"
-            )
-        return float(_BIN_OPS[op_type](left, right))
+        _check_operands(op_type, left, right)
+        return _real(_BIN_OPS[op_type](left, right))
     if isinstance(node, ast.UnaryOp):
-        op_type = type(node.op)
-        if op_type not in _UNARY_OPS:
-            raise ValueError(f"unary operator not allowed: {op_type.__name__}")
-        return float(_UNARY_OPS[op_type](_eval_node(node.operand)))
+        unary = type(node.op)
+        if unary not in _UNARY_OPS:
+            raise ValueError(f"unary operator not allowed: {unary.__name__}")
+        return _UNARY_OPS[unary](_eval_node(node.operand))
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name):
             raise ValueError("only direct calls to whitelisted functions are allowed")
@@ -112,12 +187,26 @@ def _eval_node(node: ast.AST) -> float:
         if node.keywords:
             raise ValueError("keyword arguments are not allowed")
         args = [_eval_node(arg) for arg in node.args]
-        return float(_FUNCTIONS[name](*args))
+        try:
+            value = _FUNCTIONS[name](*args)
+        except TypeError as exc:  # wrong number of arguments
+            raise ValueError(f"bad call to {name}(): {exc}") from exc
+        return _real(value)
     if isinstance(node, ast.Name):
         if node.id in _CONSTANTS:
-            return float(_CONSTANTS[node.id])
+            return _CONSTANTS[node.id]
         raise ValueError(f"name not allowed: {node.id!r}")
     raise ValueError(f"syntax not allowed: {type(node).__name__}")
+
+
+def _render(value: Number) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if not math.isfinite(value):
+        raise ValueError("result is not a finite number")
+    if value.is_integer() and abs(value) < _EXACT_FLOAT_LIMIT:
+        return str(int(value))
+    return repr(value)
 
 
 def calculator(expression: str) -> str:
@@ -138,14 +227,12 @@ def calculator(expression: str) -> str:
         result = _eval_node(tree)
     except RecursionError as exc:
         raise ValueError("expression is too deeply nested") from exc
-    # ArithmeticError subclasses (ZeroDivisionError, OverflowError)
-    # and ValueError from the whitelist propagate unchanged: they are
-    # this tool's documented error channels, not crashes.
-    if isinstance(result, float) and not math.isfinite(result):
-        raise ValueError("result is not a finite number")
-    if isinstance(result, float) and result.is_integer():
-        return str(int(result))
-    return repr(result)
+    except TypeError as exc:  # defensive: never leak an undocumented type
+        raise ValueError(f"could not evaluate expression: {exc}") from exc
+    # Documented error channels: ValueError (rejected input, a result
+    # that is not a finite real number or is too large) and
+    # ArithmeticError (ZeroDivisionError, OverflowError).
+    return _render(result)
 
 
 # --------------------------------------------------------------------------

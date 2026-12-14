@@ -140,3 +140,41 @@ def test_kb_search_respects_top_k():
     out = kb_search("model tool", top_k=1)
     assert out.count("\n") == 0
     assert out.startswith("[")
+
+
+# calculator: exact integers and documented error types --------------------
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("123456789*987654321", "121932631112635269"),
+        ("9007199254740993", "9007199254740993"),
+        ("9007199254740993 + 1", "9007199254740994"),
+        ("10**30 // 7", "142857142857142857142857142857"),
+        ("10**30 / 2", "500000000000000000000000000000"),
+        ("2**-1", "0.5"),
+        ("1 / 3", "0.3333333333333333"),
+        ("abs(-10**20)", "100000000000000000000"),
+        ("floor(1e300)", "1e+300"),
+        ("10**400 // 10**399", "10"),
+    ],
+)
+def test_calculator_keeps_integers_exact(expression, expected):
+    assert calculator(expression) == expected
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["(-8)**0.5", "sqrt()", "sqrt(1, 2)", "log()", "floor(1, 2)", "(-1)**0.5 + 1"],
+)
+def test_calculator_maps_type_errors_and_complex_results_to_value_error(expression):
+    with pytest.raises(ValueError):
+        calculator(expression)
+
+
+def test_calculator_refuses_huge_integers_before_computing_them():
+    with pytest.raises(ValueError, match="digits"):
+        calculator("(10**1000)**1000")
+    with pytest.raises(ValueError, match="digits"):
+        calculator("(10**999) * (10**999) * (10**999) * (10**999) * (10**999)")
