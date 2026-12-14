@@ -1,13 +1,104 @@
-# ライブ評価結果（Ollama / qwen2.5:3b-instruct）
+# Eval results
+
+This file has an English part (below) and the original Japanese
+lab notes (after it). The English part is the summary; the Japanese
+part keeps the full history, corrections included.
+
+## Status of the numbers (read this first)
+
+| what | number | status |
+|------|--------|--------|
+| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 3 runs, 2026-12-09 | **29/30** | **Stale.** Produced by the earlier harness with the earlier graders (convert-2 and chain-2 were graded by substring then) and the earlier grounding logic. Not re-run against the current `eval/tasks.json`: Ollama was not available in the environment where the graders changed, and no number was edited by hand. Treat it as history until it is re-run. |
+| Scripted replay gate (CI), 10 tasks x 1 run | 10/10 | Current, but **not a model result**: the responses are hand-written (`eval/scripted/scripts.json`). It checks that the runtime, tools and graders still behave as recorded. |
+
+## What the 29/30 was
+
+Ten tasks (`eval/tasks.json`: three calculator questions, two unit
+conversions, two knowledge-base questions, two multi-tool chains, one
+no-tool question), three runs each, against a local
+qwen2.5:3b-instruct through Ollama, on 2026-12-09. Nine tasks passed
+3/3; chain-2 passed 2/3 (the failing answer did not contain the
+expected "9.32"; the run did not store answer texts, so whether it was
+wrong or a different rendering of the right value is unknown). The
+generated report and results are kept unchanged in
+`eval/archive/2026-12-09-ollama/`. Earlier runs (26/30 before a grader
+fix, and an ad-hoc first measurement) are documented in the Japanese
+notes below.
+
+Since then, the graders of convert-2 and chain-2 moved from substring
+matching to numeric tolerance, the grounding check became stricter
+(unit-exact kinds, echo and provenance rules), and the harness stores
+each answer. The 29/30 is therefore not comparable with a run of the
+current tasks.
+
+## Re-running the live eval
+
+From the repository root, with `ollama serve` running and the model
+pulled (`ollama pull qwen2.5:3b-instruct`):
+
+```sh
+# warm the model up once (a cold start can time out and count as an
+# infrastructure failure)
+curl -s http://127.0.0.1:11434/api/generate \
+  -d '{"model":"qwen2.5:3b-instruct","prompt":"ready","stream":false}' >/dev/null
+handwritten-agent-eval --runs 10 --baseline   # 100 runs -> eval/baseline.json
+handwritten-agent-eval --runs 10              # later: compare against it
+```
+
+Use at least 10 runs per task. The gate's statistics have little power
+at small run counts (one-sided Fisher exact test, alpha 0.05, numbers
+computed with `harness.min_detectable_drop` / `fisher_drop_p_value`):
+
+| runs per task | a 100% task is flagged only at |
+|---------------|-------------------------------|
+| 3 | 0/3 |
+| 5 | 1/5 |
+| 10 | 6/10 |
+| 20 | 15/20 |
+
+Pooled over the suite, a 29/30 baseline with 30 new runs is flagged
+only at 23/30 or below (29/30 -> 25/30 gives p = 0.097: not flagged);
+a 97/100 baseline with 100 new runs at 90/100 or below. With n = 3 the
+gate only catches collapses; it is a smoke alarm, not a measurement of
+small regressions.
+
+## Files
+
+- `eval/tasks.json` — the tasks and graders (the gate fingerprints
+  each task definition).
+- `eval/scripted/` — `scripts.json` (hand-written responses),
+  `cassettes/` (recorded through the real runtime by
+  `eval/record_scripted.py`, each labelled `"source": "scripted"`),
+  `baseline.json` (created by the real CLI in replay mode). CI runs
+  `handwritten-agent-eval --replay eval/scripted/cassettes --runs 1
+  --baseline-file eval/scripted/baseline.json`.
+- `eval/cassettes/ollama-calc-1.json` — one real Ollama exchange,
+  replayed offline by `tests/test_replay.py`.
+- `eval/archive/2026-12-09-ollama/` — the 29/30 run's report and
+  results, unchanged. Its `baseline.json` was deleted: it was
+  byte-identical to the results file because the old `--baseline`
+  saved the same data twice, and it has no task fingerprints, so the
+  current gate refuses it. A baseline is now a compact record
+  (fingerprints and pass counts) and differs from the results file by
+  design.
+
+---
+
+# ライブ評価結果（Ollama / qwen2.5:3b-instruct）— 日本語の記録
+
+> 注: 以下の 29/30 は旧ハーネス・旧グレーダーでの数字で、現行の
+> `eval/tasks.json` では未再測定（上の英語版「Status of the numbers」
+> を参照）。
 
 ## 主結果: ハーネス実行（最終版、10 問 × 3 回 = 30 回、2026-12-09 実施）
 
 再現方法: `ollama serve` 起動 → ウォームアップ（`/api/generate` で
 1 回呼び出し）→ `.venv/bin/python -m src.harness --runs 3 --baseline`（当時のモジュール名）。
 タスク定義は `eval/tasks.json`（下記の訂正を反映した最終版）、
-生成レポートは `eval/report.md`、結果 JSON は
-`eval/harness_results.json` にある。`eval/baseline.json` はこの
-実行で再生成した。
+生成レポートと結果 JSON は `eval/archive/2026-12-09-ollama/`
+（`report.md` / `results.json`）に保存してある。当時の
+`eval/baseline.json` は結果 JSON と同一内容だったため削除した
+（英語版の「Files」参照）。
 
 | # | 質問 | 通過 | 接地率 |
 |---|------|------|--------|
@@ -59,8 +150,8 @@ Ollama が無かったため。数字は推測で書き換えていない）。
   接地率も旧ロジックでの値である。
 - ハーネスは今後、各ランの回答本文を結果 JSON に保存する。
 
-再測定の手順: `ollama serve` → ウォームアップ →
-`handwritten-agent-eval --runs 3 --baseline`（リポジトリ直下で実行）。
+再測定の手順は英語版の「Re-running the live eval」を参照（各タスク
+10 回以上）。
 
 ### 訂正ノート（数字の履歴）
 
@@ -81,7 +172,7 @@ Ollama が無かったため。数字は推測で書き換えていない）。
 1 回呼び出し）→ `.venv/bin/python -m src.harness --runs 3 --baseline`（当時のモジュール名）。
 タスク定義は `eval/tasks.json`、判定はハーネスのグレーダー
 （tool_called / answer_contains / stop_reason）が担い、生成レポートは
-`eval/report.md`、結果 JSON は `eval/harness_results.json` にある。
+（このレポートと結果 JSON は後の実行で上書きされ、現存しない。）
 この実行で `eval/baseline.json` も作成した（今後の実行はこれと
 比較され、合格率が下がったタスクがあれば終了コード 1 になる）。
 なおベースラインは最終版の再実行（冒頭の主結果）で再生成済み。
@@ -350,7 +441,7 @@ calculator を 1 回呼び、「…is 5541.」と回答した。カセット
 
 `eval/tasks.json` の kb-1 / kb-2 に `coverage_rate` グレーダーを
 追加した（必須項目が明確に定義できるタスクのみ）。保存済みの
-`eval/baseline.json` / `eval/report.md` はこのグレーダー追加
+当時の `eval/baseline.json` / `eval/report.md` はこのグレーダー追加
 より前のものなので、次回のライブスイート実行はベースライン
 再生成までは 29/30 と直接比較できない。本ラウンドではライブ
 スイートの再実行は行っていない（ライブ枠は旅行例の再実行と
