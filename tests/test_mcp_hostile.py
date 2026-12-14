@@ -93,6 +93,40 @@ def test_typed_additional_properties_are_type_checked():
     assert "must be of type integer" in msg.content
 
 
+# -- protocol -----------------------------------------------------------------
+
+
+def test_server_request_reusing_our_id_is_not_taken_as_the_response():
+    with _client("ping-same-id") as client:
+        assert client.call_tool("echo", {"q": "hi"}) == 'echo:{"q": "hi"}'
+
+
+def test_server_ping_is_answered():
+    with _client("ping-other-id", request_timeout_s=3.0) as client:
+        assert client.call_tool("echo", {"q": "hi"}) == 'echo:{"q": "hi"}'
+
+
+def test_unknown_server_request_gets_method_not_found():
+    with _client("unknown-request", request_timeout_s=3.0) as client:
+        assert client.call_tool("echo", {"q": "hi"}) == 'echo:{"q": "hi"}'
+
+
+def test_unsupported_protocol_version_fails_start():
+    client = _client("old-protocol")
+    try:
+        with pytest.raises(McpError, match="protocol version"):
+            client.start()
+    finally:
+        client.close()
+
+
+def test_oversized_line_fails_the_call_and_breaks_the_client():
+    with _client("huge-line", max_message_chars=1_000_000) as client:
+        with pytest.raises(McpError, match="larger than"):
+            client.call_tool("echo", {"q": "hi"})
+        assert client.broken
+
+
 def test_description_is_passed_through_but_approval_still_applies():
     """Descriptions are untrusted text the model will read; the bridge
     cannot sanitise prose, so the defence is the approval gate."""

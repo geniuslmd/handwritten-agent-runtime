@@ -6,7 +6,14 @@ SDK — to use tools from an external MCP server inside this runtime:
     initialize -> notifications/initialized -> tools/list -> tools/call
 
 Messages are newline-delimited JSON-RPC 2.0, as MCP's stdio transport
-specifies. Discovered tools are registered into a
+specifies. The conversation runs both ways: a line with a ``method``
+is the server's own request or notification, never a response, even
+when its id equals one of ours. ``ping`` is answered; any other server
+request gets JSON-RPC error -32601 (this client offers no sampling,
+roots or elicitation). The server must answer the handshake with the
+protocol version this client sent (``2024-11-05``); otherwise the
+client disconnects. Lines longer than ``max_message_chars`` are not
+read into memory: they break the connection. Discovered tools are registered into a
 :class:`~handwritten_agent_runtime.runtime.ToolRegistry` with their
 server-provided ``inputSchema``; calls are serialized with a lock,
 because one stdio pipe is a single conversation.
@@ -49,6 +56,15 @@ from typing import Any, Iterable, Optional
 from .runtime import Tool, ToolRegistry
 
 PROTOCOL_VERSION = "2024-11-05"
+# JSON-RPC "Method not found", sent for server requests we do not serve.
+METHOD_NOT_FOUND = -32601
+
+
+class _ReaderStopped:
+    """Queue marker: the reader thread stopped, for ``reason``."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
 
 
 class McpError(RuntimeError):
@@ -64,19 +80,23 @@ class McpStdioClient:
         client_name: str = "handwritten-agent-runtime",
         client_version: str = "0.1.0",
         request_timeout_s: float = 30.0,
+        max_message_chars: int = 4 * 1024 * 1024,
     ) -> None:
         if not command:
             raise ValueError("command must not be empty")
         if request_timeout_s <= 0:
             raise ValueError("request_timeout_s must be > 0")
+        if max_message_chars < 1:
+            raise ValueError("max_message_chars must be >= 1")
         self.command = command
         self.client_name = client_name
         self.client_version = client_version
         self.request_timeout_s = request_timeout_s
+        self.max_message_chars = max_message_chars
         self._proc: Optional[subprocess.Popen] = None
         self._next_id = 0
         self._lock = threading.Lock()
-        self._inbox: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._inbox: "queue.Queue[str | _ReaderStopped]" = queue.Queue()
         self._reader: Optional[threading.Thread] = None
         self._broken_reason: Optional[str] = None
         # serverInfo from the initialize handshake ({} until started)
@@ -122,6 +142,15 @@ class McpStdioClient:
                 },
             },
         )
+        version = result.get("protocolVersion")
+        if version != PROTOCOL_VERSION:
+            # The server picked a version this client does not speak;
+            # the spec says to disconnect rather than guess.
+            self.close()
+            raise McpError(
+                f"MCP server answered protocol version {version!r}; this "
+                f"client implements {PROTOCOL_VERSION!r} only"
+            )
         self._notify("notifications/initialized", {})
         info = result.get("serverInfo")
         self.server_info = dict(info) if isinstance(info, dict) else {}
@@ -130,18 +159,34 @@ class McpStdioClient:
     def _pump(self) -> None:
         """Reader thread: move stdout lines into the inbox queue.
 
-        Puts ``None`` on EOF or read failure so a waiting request can
-        fail instead of blocking forever on a dead server.
+        Lines are read with a cap of ``max_message_chars``: a longer
+        line is never held in memory whole. It stops the reader, and
+        the waiting request fails. On EOF or a read failure the reader
+        also stops, so a waiting request fails instead of blocking
+        forever on a dead server.
         """
         proc = self._proc
+        reason = "MCP server closed the connection"
         try:
             assert proc is not None and proc.stdout is not None
-            for line in proc.stdout:
+            limit = self.max_message_chars
+            while True:
+                line = proc.stdout.readline(limit + 1)
+                if not line:
+                    break
+                if len(line) > limit and not (
+                    len(line) == limit + 1 and line.endswith("\n")
+                ):
+                    reason = (
+                        "MCP server sent a message larger than "
+                        f"{limit} characters"
+                    )
+                    break
                 self._inbox.put(line)
-        except Exception:
-            pass
+        except Exception as exc:
+            reason = f"reading from the MCP server failed: {exc}"
         finally:
-            self._inbox.put(None)
+            self._inbox.put(_ReaderStopped(reason))
 
     def close(self) -> None:
         if self._proc is not None:
@@ -209,9 +254,14 @@ class McpStdioClient:
         deadline = time.monotonic() + self.request_timeout_s
         while True:
             message = self._read_message(deadline)
-            if message.get("id") != request_id:
-                # a notification or someone else's response; keep reading
+            if "method" in message:
+                # The server's own request or notification, not a
+                # response: its id lives in the server's id space and
+                # may equal ours.
+                self._handle_server_message(message)
                 continue
+            if message.get("id") != request_id:
+                continue  # a response to some other (timed-out) request
             if "error" in message:
                 error = message["error"]
                 raise McpError(
@@ -221,6 +271,29 @@ class McpStdioClient:
             if not isinstance(result, dict):
                 raise McpError(f"MCP {method}: unexpected result {result!r}")
             return result
+
+    def _handle_server_message(self, message: dict[str, Any]) -> None:
+        """Answer a server-to-client request; ignore notifications.
+
+        ``ping`` gets an empty result, as the spec requires. This client
+        offers no other capabilities (no sampling, roots or elicitation),
+        so every other request gets JSON-RPC error -32601.
+        """
+        if "id" not in message:
+            return  # notification: nothing to answer
+        if message.get("method") == "ping":
+            self._send({"jsonrpc": "2.0", "id": message["id"], "result": {}})
+            return
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": message["id"],
+                "error": {
+                    "code": METHOD_NOT_FOUND,
+                    "message": f"Method not found: {message.get('method')}",
+                },
+            }
+        )
 
     def _notify(self, method: str, params: dict[str, Any]) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -264,8 +337,8 @@ class McpStdioClient:
                     f"timed out after {self.request_timeout_s}s waiting "
                     "for the MCP server to respond"
                 ) from None
-            if line is None:
-                raise self._mark_broken("MCP server closed the connection")
+            if isinstance(line, _ReaderStopped):
+                raise self._mark_broken(line.reason)
             line = line.strip()
             if not line:
                 continue
