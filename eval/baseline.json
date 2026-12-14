@@ -1,0 +1,70 @@
+{
+  "format": "handwritten-agent-eval-baseline/2",
+  "model": "ollama/qwen2.5:3b-instruct",
+  "grader_version": "7a8e9b6f49563d4d",
+  "created_at": "2026-12-14T09:03:32.954888+00:00",
+  "runs_per_task": 10,
+  "deterministic": false,
+  "tasks": {
+    "calc-1": {
+      "fingerprint": "c905a3b44c6b2e2e315d44f5950ed04f0fd93c99331cd83b22a79dfe9e69c6be",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "calc-2": {
+      "fingerprint": "87bcf80d0f864198d90e2c131a9afe0f29dbcdfe65f9c9c7491b0d204d850d6d",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "calc-3": {
+      "fingerprint": "c363182e1cc60c26f27271e4e393b0119fb4b92d724093f27197d008cb23a1f9",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "convert-1": {
+      "fingerprint": "b3251ee987d1f0c63bf79dcce9e601a307d70d56148bd387eb5cfc736844ddfd",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "convert-2": {
+      "fingerprint": "227fdf718cd9f97d05bb9e0292633258197da66f1321ce00a67bc6212f23fa75",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "kb-1": {
+      "fingerprint": "ffde98eb16d9813a66d97581e90c6f0e6396759f4feb01b8c0ff61733d8091c9",
+      "pass_rate": 0.8,
+      "passed": 8,
+      "graded": 10
+    },
+    "kb-2": {
+      "fingerprint": "a09ea304b51a4e332aba14c05b3bf2e4738a616b8955968ca0b9cf8f623e40f2",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "chain-1": {
+      "fingerprint": "ae550f6cc3874a2c03ec6e2b12b94b145d634ce42cb1b854884dc30f7279e776",
+      "pass_rate": 0.9,
+      "passed": 9,
+      "graded": 10
+    },
+    "chain-2": {
+      "fingerprint": "6d17551dc77fe4f26cc0d73745842da3ef6eb19634fc5269a11cf4a57bddde34",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    },
+    "no-tool": {
+      "fingerprint": "5cfa9541021040d1deb8715c0371dc915fc690aa354c51e0d65fd715d5b35164",
+      "pass_rate": 1.0,
+      "passed": 10,
+      "graded": 10
+    }
+  }
+}

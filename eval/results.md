@@ -8,8 +8,33 @@ part keeps the full history, corrections included.
 
 | what | number | status |
 |------|--------|--------|
-| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 3 runs, 2026-12-09 | **29/30** | **Stale.** Produced by the earlier harness with the earlier graders (convert-2 and chain-2 were graded by substring then) and the earlier grounding logic. Not re-run against the current `eval/tasks.json`: Ollama was not available in the environment where the graders changed, and no number was edited by hand. Treat it as history until it is re-run. |
+| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 10 runs, 2026-12-14 | **97/100** | **Current.** Run of the current harness, graders and `eval/tasks.json` (`eval/report.md`, `eval/harness_results.json`, `eval/baseline.json`). Infrastructure failures: 0. |
+| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 3 runs, 2026-12-09 | **29/30** | **Superseded** by the 2026-12-14 run above. Produced by the earlier harness with the earlier graders (convert-2 and chain-2 were graded by substring then) and the earlier grounding logic. Not re-run against the current `eval/tasks.json`: Ollama was not available in the environment where the graders changed, and no number was edited by hand. Treat it as history until it is re-run. |
 | Scripted replay gate (CI), 10 tasks x 1 run | 10/10 | Current, but **not a model result**: the responses are hand-written (`eval/scripted/scripts.json`). It checks that the runtime, tools and graders still behave as recorded. |
+
+## Current run (2026-12-14)
+
+10 tasks x 10 runs against a local qwen2.5:3b-instruct through Ollama,
+current harness and graders: **97/100**, infrastructure failures 0.
+Per-task table from `eval/report.md`:
+
+| task | pass rate | passed/graded | infra failures | grounding rate | avg tokens (est) |
+|------|-----------|---------------|----------------|---------------|---------------|
+| calc-1 | 100% | 10/10 | 0 | — | 217 |
+| calc-2 | 100% | 10/10 | 0 | — | 226 |
+| calc-3 | 100% | 10/10 | 0 | — | 217 |
+| convert-1 | 100% | 10/10 | 0 | — | 239 |
+| convert-2 | 100% | 10/10 | 0 | — | 248 |
+| kb-1 | 80% | 8/10 | 0 | 100% | 402 |
+| kb-2 | 100% | 10/10 | 0 | 100% | 449 |
+| chain-1 | 90% | 9/10 | 0 | 90% | 313 |
+| chain-2 | 100% | 10/10 | 0 | 100% | 501 |
+| no-tool | 100% | 10/10 | 0 | — | 111 |
+| **overall** | **97%** | **97/100** | | | |
+
+Failure reasons: kb-1 twice missed both required points
+(coverage_rate 0.00); chain-1 once never called unit_convert
+(grounding rate 0.00 on that run).
 
 ## What the 29/30 was
 

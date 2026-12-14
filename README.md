@@ -111,10 +111,10 @@ eval/                tasks, scripted replay cassettes and baseline, results
   mypy are clean.
 - **Scripted replay gate (CI): 10/10.** Not a model result: the
   responses are hand-written.
-- **Live eval (qwen2.5:3b-instruct via Ollama, 10 tasks x 3 runs,
-  2026-12-09): 29/30. Stale.** It came from an earlier harness and
-  earlier graders and has not been re-run against the current tasks
-  (see `eval/results.md`). A 3B model's results vary between runs.
+- **Live eval (qwen2.5:3b-instruct via Ollama, 10 tasks x 10 runs,
+  2026-12-14): 97/100.** Current harness and graders; per-task
+  results and failure reasons in `eval/report.md`, history in
+  `eval/results.md`. A 3B model's results vary between runs.
 
 ## Not included
 
