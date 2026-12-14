@@ -1,6 +1,8 @@
-"""Hand-written minimal agent runtime (standard library only).
+"""Minimal agent runtime: no agent framework, no third-party dependencies.
 
-The agent loop is the classic ReAct skeleton written out by hand:
+"Hand-written" in this project means the runtime logic is implemented
+directly against the model APIs (HTTP + JSON) using only the standard
+library. The agent loop is the classic ReAct skeleton, written out:
 
     model -> (tool_calls?) -> validate -> execute -> tool messages -> model -> ...
 
@@ -8,8 +10,9 @@ On top of that skeleton this runtime adds the pieces that current
 (2025-2026) agent frameworks treat as standard, each implemented from
 scratch with the standard library only:
 
-- **Parallel tool calls** — several tool calls from one model turn run
-  concurrently; results come back in request order.
+- **Parallel tool calls** — calls from one model turn may run
+  concurrently (by default only consecutive ``read_only`` calls; see
+  ``tool_concurrency``); results come back in request order.
 - **Event stream** — ``run_events()`` yields structured events as the run
   progresses; ``run()`` is built on top of it.
 - **Approval hook (human-in-the-loop)** — tools marked
@@ -30,19 +33,20 @@ scratch with the standard library only:
   tool calls) to a JSON file; :meth:`Agent.resume` continues it later,
   possibly in a fresh process.
 - **Structured output** — ``run(..., output_schema=...)`` validates the
-  model's final answer as JSON against a hand-rolled schema-lite (see
-  :mod:`handwritten_agent_runtime.validation`); failures are fed back for a bounded number of
-  retries, then the run stops as ``output_validation_failed``. Schema
+  model's final answer as JSON against a schema subset (see
+  :mod:`handwritten_agent_runtime.validation`); failures are fed back
+  for a bounded number of retries, then the run stops as ``output_validation_failed``. Schema
   fields may use a *dynamic enum* (``enum_from`` + ``enum_bindings``):
   the allowed values are computed from this run's tool results, so a
   field can only take values a tool actually returned.
 - **Grounding check** — ``run(..., grounding="warn" | "retry")``
-  extracts the verifiable claims of the final answer (rail-line names
-  in Japanese and English, unit-anchored numbers) and checks each
-  against the run's tool results (see :mod:`handwritten_agent_runtime.grounding`). ``warn``
-  records a :class:`~handwritten_agent_runtime.grounding.GroundingReport` in the trace and
-  on the result; ``retry`` additionally feeds the ungrounded claims
-  back and lets the model rewrite its answer once.
+  extracts the verifiable claims of the final answer (unit-anchored
+  numbers by default; domain names such as rail lines through a
+  vocabulary plugin) and checks each against the run's tool results
+  (see :mod:`handwritten_agent_runtime.grounding`). ``warn`` records a
+  :class:`~handwritten_agent_runtime.grounding.GroundingReport` in the
+  trace and on the result; ``retry`` additionally feeds the ungrounded
+  claims back and lets the model rewrite its answer once.
 - **Coverage check** — grounding's recall twin. ``run(...,
   required_points=...)`` names the points a complete answer must
   cover (a list, or a callable deriving them from the tool results);

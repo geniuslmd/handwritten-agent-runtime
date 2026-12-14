@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "handwritten-agent-runtime"
 version = "0.1.0"
-description = "A minimal agent runtime written by hand — standard library only, no agent framework."
+description = "A minimal agent runtime with no agent framework and no third-party dependencies (standard library only)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
