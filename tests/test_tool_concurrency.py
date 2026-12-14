@@ -105,3 +105,52 @@ def test_none_mode_runs_reads_one_at_a_time():
 def test_unknown_concurrency_mode_is_rejected():
     with pytest.raises(ValueError):
         Agent(model=ScriptedModel([]), registry=ToolRegistry(), tool_concurrency="some")
+
+
+def test_no_write_starts_while_a_timed_out_write_is_still_running():
+    registry = ToolRegistry()
+    active = threading.Event()
+    seen_active: list[bool] = []
+
+    @registry.tool(timeout_s=0.1)
+    def slow_write() -> str:
+        """A write that outlives its timeout."""
+        active.set()
+        time.sleep(0.6)
+        active.clear()
+        return "written"
+
+    @registry.tool
+    def other_write(n: int) -> str:
+        """Another side-effecting call."""
+        seen_active.append(active.is_set())
+        return "ok"
+
+    @registry.tool(read_only=True)
+    def peek() -> str:
+        """A read."""
+        return "read"
+
+    turn = [
+        {"name": "slow_write", "arguments": {}},
+        {"name": "other_write", "arguments": {"n": 1}},
+        {"name": "peek", "arguments": {}},
+    ]
+    later = [{"name": "other_write", "arguments": {"n": 2}}]
+    agent = Agent(
+        model=ScriptedModel([{"tool_calls": turn}, {"tool_calls": later}, "done"]),
+        registry=registry,
+    )
+    events = list(agent.run_events("go"))
+    result = events[-1].result
+    tools = [m for m in result.messages if m.role == "tool"]
+    assert "timed out" in tools[0].content
+    assert tools[1].is_error and "still running" in tools[1].content
+    assert tools[2].content == "read"  # reads are not refused
+    assert tools[3].is_error  # the next turn's write: slow_write still runs
+    assert seen_active == []  # no write ever overlapped the abandoned one
+
+    time.sleep(0.7)  # once it has finished, the same agent runs writes again
+    agent.model = ScriptedModel([{"tool_calls": later}, "done"])
+    assert agent.run("go").messages[-2].content == "ok"
+    assert seen_active == [False]

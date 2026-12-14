@@ -72,15 +72,41 @@ def _call_key(name: str, arguments: dict[str, Any]) -> str:
     return name + ":" + json.dumps(arguments, sort_keys=True, default=str)
 
 
+USAGE_COUNTERS = ("model_calls", "prompt_tokens_est", "completion_tokens_est")
+
+
+def check_reported_usage(usage: Any) -> dict[str, int]:
+    """Validate usage a tool reports (``trace_data["usage"]`` or an
+    exception's ``.usage``) before it is added to the run's budget.
+
+    Only the three counters are taken; each must be a non-negative
+    ``int`` (``bool`` excluded) when present. Anything else raises
+    ``ValueError``, so a buggy or hostile tool can neither crash the
+    loop nor subtract from the budget.
+    """
+    if not isinstance(usage, dict):
+        raise ValueError(f"usage must be an object, got {type(usage).__name__}")
+    clean: dict[str, int] = {}
+    for key in USAGE_COUNTERS:
+        if key not in usage:
+            continue
+        value = usage[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"usage {key} must be a non-negative integer, got {value!r}")
+        clean[key] = value
+    return clean
+
+
 def _render_result(value: Any) -> tuple[str, dict[str, Any]]:
     """A tool's return value as tool-message text plus extra span data.
 
     A tool may return ``{"content": ..., "trace_data": {...}}`` to
     attach metadata to its trace span. A ``"usage"`` entry in
     ``trace_data`` (a :class:`~handwritten_agent_runtime.runtime.Usage`
-    dict) is also added to the parent run's usage: sub-agent delegation
-    reports the child's model calls and tokens this way, so they count
-    against the parent's budget. Any other value is used
+    dict) is also added to the parent run's usage, after
+    :func:`check_reported_usage`: sub-agent delegation reports the
+    child's model calls and tokens this way, so they count against the
+    parent's budget. Any other value is used
     as-is when it is a string and JSON-serialized otherwise. Raises
     ``TypeError``/``ValueError`` for values that cannot be serialized.
     """
@@ -149,9 +175,15 @@ class ToolExecutor:
 
         Concurrency follows ``tool_concurrency``: with "read_only" (the
         default) consecutive calls to ``read_only`` tools run
-        concurrently, and every other call runs alone, in request order
-        — a write never overlaps another call. "all" runs the whole
-        turn concurrently; "none" runs it strictly one call at a time.
+        concurrently, and every other call runs alone, in request order.
+        "all" runs the whole turn concurrently; "none" runs it strictly
+        one call at a time. A call that times out is abandoned, not
+        stopped, so while a timed-out call to a tool that is not
+        read-only is still running, every new call to such a tool is
+        refused (in this turn and later ones). With "read_only" or
+        "none", two calls to tools that are not read-only therefore
+        never run at the same time; reads may still overlap an
+        abandoned write.
 
         Yields ``(event, message_or_None)`` pairs: progress events first
         (in request order), then one event per finished call together with
@@ -374,6 +406,17 @@ class ToolExecutor:
                     "Check the outcome another way or report it."
                 )
 
+        if not tool.read_only:
+            running = self._abandoned_writes_running()
+            if running:
+                return fail(
+                    f"error: not executed. An earlier call to {running} timed "
+                    "out and is still running; it was not cancelled. Starting "
+                    f"{call.name}, which is not read-only, now could overlap "
+                    "it, so calls to tools that are not read-only are refused "
+                    "until it finishes. Report this or try again later."
+                )
+
         try:
             worker = self._call_with_timeout(tool, call.arguments)
         except _ToolTimeout as timeout:
@@ -395,20 +438,34 @@ class ToolExecutor:
             # included: it was raised by the tool on its own thread and
             # is the tool's failure, not a request to stop the host.
             raised = worker.error
-            self._record_usage(step, call.id, getattr(raised, "usage", None))
+            note = ""
+            reported = getattr(raised, "usage", None)
+            if reported is not None:
+                try:
+                    self._record_usage(step, call.id, reported)
+                except ValueError as exc:
+                    note = f" (its reported usage was ignored: {exc})"
             return fail(
                 f"error: tool {call.name} raised {type(raised).__name__}: {raised}"
+                + note
             )
 
         try:
             content, extra_span_data = _render_result(worker.value)
-            self._record_usage(step, call.id, extra_span_data.get("usage"))
         except Exception as exc:
             return fail(
                 f"error: tool {call.name} ran, but its result could not be "
                 f"used: {exc}. Tools must return a string or "
                 "JSON-serializable data."
             )
+        if "usage" in extra_span_data:
+            try:
+                self._record_usage(step, call.id, extra_span_data["usage"])
+            except ValueError as exc:
+                return fail(
+                    f"error: tool {call.name} ran, but reported invalid "
+                    f"usage ({exc}); its result was discarded."
+                )
 
         truncated = False
         if len(content) > self.max_tool_result_chars:
@@ -432,9 +489,20 @@ class ToolExecutor:
         )
         return finish(Message(role="tool", content=content, tool_call_id=call.id))
 
+    def _abandoned_writes_running(self) -> str | None:
+        """Name of a timed-out, not-read-only call still running, if any."""
+        with self._abandoned_lock:
+            for worker in self._abandoned.values():
+                if not worker.done.is_set():
+                    return worker.tool.name
+        return None
+
     def _record_usage(self, step: int, call_id: str, usage: Any) -> None:
-        if isinstance(usage, dict):
-            self._usage[(step, call_id)] = usage
+        """Keep validated usage for the finished event; ``ValueError``
+        if it is malformed (see :func:`check_reported_usage`)."""
+        clean = check_reported_usage(usage)
+        if clean:
+            self._usage[(step, call_id)] = clean
 
     def _call_with_timeout(
         self, tool: Tool, arguments: dict[str, Any]
