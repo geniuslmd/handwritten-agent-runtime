@@ -342,6 +342,10 @@ class Agent:
     ``max_steps`` and budget stops, the run checkpoints after every
     tool turn (``in_progress``) and on ``model_error``, and removes the
     file when it ends with a final answer or failed output validation.
+    A paused checkpoint lists the calls that were approval-gated when
+    it was written (``awaiting_approval``); resuming runs each of them
+    only with an explicit True decision, whatever the resuming
+    process's registry says. Without one the run pauses again.
 
     Retry semantics: a model call that raises is retried up to
     ``model_retries`` times with exponential backoff only if
@@ -590,14 +594,18 @@ class Agent:
             data={"resumed": True, "steps_used": steps_used},
         )
 
+        # Calls that were gated when the checkpoint was written need an
+        # explicit decision, whatever this process's registry says.
+        # Checkpoints without the list treat every pending call as gated.
+        gated = set(data.get("awaiting_approval", [c.id for c in pending]))
+        gated |= {
+            c.id
+            for c in pending
+            if (tool := self.registry.get(c.name)) is not None
+            and tool.approval_required
+        }
         if pending:
-            missing = [
-                c
-                for c in pending
-                if (tool := self.registry.get(c.name)) is not None
-                and tool.approval_required
-                and c.id not in decisions
-            ]
+            missing = [c for c in pending if c.id in gated and c.id not in decisions]
             if missing:
                 run.trace.append(
                     TraceEvent(
@@ -618,6 +626,7 @@ class Agent:
                     detail=None,
                     pending=pending,
                     pending_step=pending_step,
+                    gated=gated,
                     checkpoint=True,
                 )
                 yield RunEvent(
@@ -633,6 +642,8 @@ class Agent:
         # the pending calls twice.
         claim_checkpoint(checkpoint_path, data)
         if pending:
+            # Explicit True for every gated call is guaranteed above;
+            # False (or a decision for an ungated call) is honoured.
             yield from self._tool_turn(run, pending, pending_step, decisions)
 
         yield from self._drive(
@@ -1151,6 +1162,7 @@ class Agent:
         duration_ms: float | None = None,
         checkpoint: bool = False,
         checkpoint_steps: int | None = None,
+        gated: set[str] | None = None,
     ) -> RunEvent:
         """End the run: record the stop, build the result, and (for
         resumable stops) write the checkpoint. Returns ``run_stopped``.
@@ -1195,6 +1207,7 @@ class Agent:
                 pending_step=pending_step,
                 pending_calls=list(pending or []),
                 usage=run.usage,
+                gated=gated,
             )
         elif run.progress_written and self.checkpoint_path is not None:
             # The run is over; its in-progress checkpoint must not be
@@ -1234,6 +1247,7 @@ class Agent:
         pending_step: int | None,
         pending_calls: list[ToolCall],
         usage: Usage | None = None,
+        gated: set[str] | None = None,
     ) -> None:
         """Serialize the full run state to ``self.checkpoint_path``.
 
@@ -1259,6 +1273,19 @@ class Agent:
             "trace": [e.to_span() for e in trace],
             "usage": usage.to_dict() if usage is not None else None,
         }
+        if pending_calls:
+            # Which pending calls need an explicit approval on resume:
+            # those gated now, plus any already gated before (a pause
+            # rewritten by a resume keeps its gated calls gated).
+            ids = {
+                c.id
+                for c in pending_calls
+                if (tool := self.registry.get(c.name)) is not None
+                and tool.approval_required
+            } | (gated or set())
+            payload["awaiting_approval"] = [
+                c.id for c in pending_calls if c.id in ids
+            ]
         write_checkpoint_file(self.checkpoint_path, payload)
 
     def _complete_with_retry(

@@ -117,6 +117,15 @@ def validate_checkpoint(data: Any) -> dict[str, Any]:
         raise CheckpointError("pending_calls must be a list")
     for k, call in enumerate(pending):
         _check_call(call, f"pending_calls[{k}]")
+    awaiting = data.get("awaiting_approval")
+    if awaiting is not None and (
+        not isinstance(awaiting, list)
+        or not all(isinstance(i, str) for i in awaiting)
+        or not set(awaiting) <= {c["id"] for c in pending}
+    ):
+        raise CheckpointError(
+            "awaiting_approval must be a list of pending call ids"
+        )
     if pending:
         if data["stop_reason"] != "awaiting_approval":
             raise CheckpointError(

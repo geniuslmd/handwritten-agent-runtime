@@ -117,6 +117,13 @@ continues it from a fresh `Agent`, in the same or another process.
   pending calls raise `ValueError`, so a name-keyed or stale decisions
   dict cannot approve calls nobody looked at. `OllamaModel` assigns a
   random id per call for the same reason.
+- **A gated call never runs silently.** The checkpoint lists the
+  pending calls that were approval-gated when it was written
+  (`awaiting_approval`; a checkpoint without the list counts every
+  pending call as gated). Each runs only with an explicit `True`,
+  whatever the resuming process's registry says: with `pay` registered
+  without `approval_required` and no decision, the run pauses again and
+  `pay` does not run.
 - **Every `False` is honoured**, also for a call whose tool does not
   require approval; the model is told the approver denied it.
 - **A checkpoint resumes once.** Before any pending call runs, the

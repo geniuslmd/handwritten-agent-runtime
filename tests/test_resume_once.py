@@ -210,3 +210,56 @@ def test_model_error_in_a_fresh_checkpointed_run_is_resumable(tmp_path):
     again = Agent(model=ScriptedModel(["sent"]), registry=_registry([], sent))
     assert again.resume(ckpt).stop_reason == "final_answer"
     assert sent == ["hi"]
+
+
+def test_a_gated_call_never_runs_without_a_decision_even_if_now_ungated(tmp_path):
+    """The resuming process registers pay without approval_required."""
+    paid: list[int] = []
+    ckpt = _paused(tmp_path, paid)
+    ungated = ToolRegistry()
+
+    @ungated.tool
+    def pay(amount: int) -> str:
+        """Pay an amount (no approval required here)."""
+        paid.append(amount)
+        return "paid"
+
+    result = Agent(model=ScriptedModel(["done"]), registry=ungated).resume(ckpt)
+    assert result.stop_reason == "awaiting_approval"
+    assert paid == []
+    assert ckpt.exists()  # still pending, nothing consumed
+
+    result = Agent(model=ScriptedModel(["done"]), registry=ungated).resume(ckpt, {"c1": True})
+    assert result.stop_reason == "final_answer"
+    assert paid == [5]
+
+
+def test_ungated_pending_calls_do_not_need_a_decision(tmp_path):
+    paid: list[int] = []
+    sent: list[str] = []
+    calls = [
+        {"id": "c1", "name": "pay", "arguments": {"amount": 5}},
+        {"id": "c2", "name": "send", "arguments": {"text": "hi"}},
+    ]
+    ckpt = _paused(tmp_path, paid, calls)
+    agent = Agent(model=ScriptedModel(["done"]), registry=_registry(paid, sent))
+    assert agent.resume(ckpt, {"c1": True}).stop_reason == "final_answer"
+    assert paid == [5] and sent == ["hi"]
+
+
+def test_a_checkpoint_without_the_gated_list_gates_every_pending_call(tmp_path):
+    import json
+
+    paid: list[int] = []
+    sent: list[str] = []
+    calls = [
+        {"id": "c1", "name": "pay", "arguments": {"amount": 5}},
+        {"id": "c2", "name": "send", "arguments": {"text": "hi"}},
+    ]
+    ckpt = _paused(tmp_path, paid, calls)
+    data = json.loads(ckpt.read_text(encoding="utf-8"))
+    assert data.pop("awaiting_approval") == ["c1"]
+    ckpt.write_text(json.dumps(data), encoding="utf-8")
+    agent = Agent(model=ScriptedModel(["done"]), registry=_registry(paid, sent))
+    assert agent.resume(ckpt, {"c1": True}).stop_reason == "awaiting_approval"
+    assert paid == [] and sent == []
