@@ -36,6 +36,9 @@ class ReplayMismatchError(RuntimeError):
     """A replayed run diverged from its cassette (strict mode), or
     the cassette ran out of recorded responses."""
 
+    # Deterministic: retrying the same request cannot fix it.
+    transient = False
+
 
 def _response_to_dict(response: ModelResponse) -> dict[str, Any]:
     return {
@@ -198,8 +201,12 @@ class TransientModelError(RuntimeError):
     """A temporary model failure (rate limit, flaky network, ...).
 
     ScriptedModel raises this to simulate transient errors so the
-    runtime's bounded retry can be tested deterministically.
+    runtime's bounded retry can be tested deterministically. Model
+    implementations can raise it (or set ``transient = True`` on their
+    own exception) to mark an error as worth retrying.
     """
+
+    transient = True
 
 
 class ScriptedModel:

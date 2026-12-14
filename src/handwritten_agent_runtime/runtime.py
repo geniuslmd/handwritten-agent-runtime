@@ -82,6 +82,7 @@ Design rules that have not changed:
 from __future__ import annotations
 
 import time
+import urllib.error
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Generator, Iterator, Optional
@@ -199,6 +200,32 @@ class RunResult:
         return trace_to_json(self.trace, indent=indent)
 
 
+# HTTP statuses worth retrying: timeouts, rate limits, server-side
+# overload. Other 4xx (bad request, auth, not found) will fail again.
+_TRANSIENT_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def is_transient_model_error(exc: BaseException) -> bool:
+    """Default classifier for :attr:`Agent.is_transient_error`.
+
+    - An exception with a boolean ``transient`` attribute decides for
+      itself (:class:`~handwritten_agent_runtime.models.TransientModelError`
+      sets it to True; replay mismatches to False).
+    - ``urllib.error.HTTPError``: transient for 408, 425, 429 and 5xx
+      gateway/overload statuses (500, 502, 503, 504) only.
+    - Connection failures and timeouts (``URLError``,
+      ``ConnectionError``, ``TimeoutError``) are transient.
+    - Anything else — a bug, a malformed response, a bad request — is
+      not: retrying would fail the same way, so the run stops at once.
+    """
+    flag = getattr(exc, "transient", None)
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _TRANSIENT_HTTP_STATUS
+    return isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError))
+
+
 @dataclass(frozen=True)
 class RunOptions:
     """Per-run options shared by :meth:`Agent.run`, :meth:`Agent.resume`
@@ -294,6 +321,18 @@ class Agent:
     waits for :meth:`resume` to supply the decisions. Without either,
     approval-required calls are denied.
 
+    Retry semantics: a model call that raises is retried up to
+    ``model_retries`` times with exponential backoff only if
+    ``is_transient_error(exc)`` says so (default:
+    :func:`is_transient_model_error`); any other error stops the run
+    as ``model_error`` at once.
+
+    Tool-call ids: the ids in one model turn must be unique and must
+    not repeat an id from an earlier turn, because approval decisions
+    and tool results are keyed by id. A missing or reused id is
+    replaced (``<id>~<n>``) before the call is recorded, and the
+    renaming is noted in the trace.
+
     Timeout semantics: each tool call runs on its own daemon thread and
     is awaited for the tool's ``timeout_s`` (default ``tool_timeout_s``).
     On timeout the model receives an error saying the call was *not*
@@ -318,6 +357,7 @@ class Agent:
         retry_backoff_s: float = 0.5,
         checkpoint_path: Optional[str | Path] = None,
         output_validation_retries: int = 2,
+        is_transient_error: Callable[[BaseException], bool] = is_transient_model_error,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be >= 1")
@@ -331,6 +371,7 @@ class Agent:
             str(checkpoint_path) if checkpoint_path is not None else None
         )
         self.output_validation_retries = output_validation_retries
+        self.is_transient_error = is_transient_error
         self._executor = ToolExecutor(
             registry,
             tool_timeout_s=tool_timeout_s,
@@ -595,21 +636,31 @@ class Agent:
             except Exception as exc:
                 run.usage.model_calls += 1
                 run.usage.prompt_tokens_est += prompt_est
+                retries = len(self._pending_retry_events)
+                yield from self._pending_retry_events
+                self._pending_retry_events = []
+                transient = self.is_transient_error(exc)
+                how = (
+                    f"after {retries} retr{'y' if retries == 1 else 'ies'}"
+                    if transient
+                    else "with a non-transient error (not retried)"
+                )
                 yield self._stop(
                     run,
                     "model_error",
                     step=step,
                     steps=step,
-                    detail=f"step {step}: model failed after retries: {exc}",
+                    detail=f"step {step}: model failed {how}: "
+                    f"{type(exc).__name__}: {exc}",
                     status="error",
+                    stop_data={"transient": transient, "retries": retries},
                     duration_ms=round((time.perf_counter() - started) * 1000, 2),
                 )
                 return
             duration = (time.perf_counter() - started) * 1000
+            calls = self._unique_call_ids(run, step, list(response.tool_calls))
             assistant = Message(
-                role="assistant",
-                content=response.content,
-                tool_calls=list(response.tool_calls),
+                role="assistant", content=response.content, tool_calls=calls
             )
             run.usage.model_calls += 1
             run.usage.prompt_tokens_est += prompt_est
@@ -622,11 +673,11 @@ class Agent:
                 "model_responded",
                 step=step,
                 detail=response.content[:200],
-                data={"tool_calls": [c.name for c in response.tool_calls]},
+                data={"tool_calls": [c.name for c in calls]},
                 duration_ms=round(duration, 2),
             )
 
-            if not response.tool_calls:
+            if not calls:
                 again = yield from self._final_answer(run, step, response.content)
                 if again:
                     step += 1
@@ -634,8 +685,8 @@ class Agent:
                 return
 
             # --- approval pause (checkpoint mode, no callback) ---
-            if self._needs_approval_pause(response.tool_calls):
-                names = [c.name for c in response.tool_calls]
+            if self._needs_approval_pause(calls):
+                names = [c.name for c in calls]
                 run.trace.append(
                     TraceEvent(
                         "approval",
@@ -652,7 +703,7 @@ class Agent:
                     step=step,
                     steps=step,
                     detail=f"step {step}: awaiting approval; checkpoint written",
-                    pending=list(response.tool_calls),
+                    pending=calls,
                     pending_step=step,
                     checkpoint=True,
                 )
@@ -666,9 +717,7 @@ class Agent:
                 return
 
             # --- tool calls (parallel; results in request order) ---
-            for event, tool_msg in self._executor.run_calls(
-                response.tool_calls, step, run.trace
-            ):
+            for event, tool_msg in self._executor.run_calls(calls, step, run.trace):
                 if tool_msg is not None:
                     run.messages.append(tool_msg)
                 yield event
@@ -684,6 +733,43 @@ class Agent:
         )
 
     # -- pieces of one step --------------------------------------------------
+
+    def _unique_call_ids(
+        self, run: _RunState, step: int, calls: list[ToolCall]
+    ) -> list[ToolCall]:
+        """Give every call an id unused so far in this run."""
+        seen = {
+            c.id
+            for m in run.messages
+            if m.role == "assistant"
+            for c in m.tool_calls
+        }
+        out: list[ToolCall] = []
+        renamed: list[str] = []
+        for call in calls:
+            new_id = call.id
+            if not isinstance(new_id, str) or not new_id or new_id in seen:
+                base = new_id if isinstance(new_id, str) and new_id else "call"
+                n = 1
+                while f"{base}~{n}" in seen:
+                    n += 1
+                new_id = f"{base}~{n}"
+                renamed.append(f"{call.id!r} -> {new_id!r}")
+                call = ToolCall(id=new_id, name=call.name, arguments=call.arguments)
+            seen.add(new_id)
+            out.append(call)
+        if renamed:
+            run.trace.append(
+                TraceEvent(
+                    "tool_call_ids",
+                    f"step {step}: missing or reused tool-call ids replaced: "
+                    + ", ".join(renamed),
+                    {"renamed": renamed},
+                    step=step,
+                    status="error",
+                )
+            )
+        return out
 
     def _budget_gate(self, run: _RunState, step: int) -> Optional[RunEvent]:
         """Stop before a model call once a token or time budget is spent.
@@ -845,19 +931,46 @@ class Agent:
         """
         opts = run.opts
         report: Optional[GroundingReport] = None
-        if opts.grounding != "off":
-            report = check_grounding(
-                content, tool_evidence(run.messages), opts.grounding_config
-            )
-            run.grounding_report = report
         coverage: Optional[CoverageReport] = None
-        if opts.required_points is not None:
-            required = (
-                opts.required_points(tool_corpus(run.messages))
-                if callable(opts.required_points)
-                else opts.required_points
+        try:
+            if opts.grounding != "off":
+                report = check_grounding(
+                    content, tool_evidence(run.messages), opts.grounding_config
+                )
+            if opts.required_points is not None:
+                required = (
+                    opts.required_points(tool_corpus(run.messages))
+                    if callable(opts.required_points)
+                    else opts.required_points
+                )
+                coverage = check_coverage(content, list(required))
+        except Exception as exc:
+            # A failing caller-supplied hook (required_points callable,
+            # grounding vocabulary) must not crash the run. The answer
+            # is accepted unchecked, and the trace says so.
+            detail = (
+                f"answer quality check failed: {type(exc).__name__}: {exc}; "
+                "the answer was not checked"
             )
-            coverage = check_coverage(content, list(required))
+            run.trace.append(
+                TraceEvent(
+                    "grounding_check",
+                    f"step {step}: {detail}",
+                    {"error": f"{type(exc).__name__}: {exc}"},
+                    step=step,
+                    status="error",
+                )
+            )
+            yield RunEvent(
+                "grounding_checked",
+                step=step,
+                detail=detail,
+                data={"error": f"{type(exc).__name__}: {exc}"},
+            )
+            return None
+        if report is not None:
+            run.grounding_report = report
+        if coverage is not None:
             run.coverage_report = coverage
         quality = AnswerQualityReport(grounding=report, coverage=coverage)
         data: dict[str, Any] = {}
@@ -1062,9 +1175,9 @@ class Agent:
         while True:
             try:
                 return self.model.complete(messages, specs)
-            except Exception:
+            except Exception as exc:
                 attempt += 1
-                if attempt > self.model_retries:
+                if attempt > self.model_retries or not self.is_transient_error(exc):
                     raise
                 delay = self.retry_backoff_s * (2 ** (attempt - 1))
                 trace.append(
@@ -1123,6 +1236,7 @@ __all__ = [
     "Usage",
     "estimate_tokens",
     "format_trace",
+    "is_transient_model_error",
     "load_checkpoint",
     "validate_checkpoint",
     "trace_to_json",
