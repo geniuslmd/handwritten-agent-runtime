@@ -4,15 +4,26 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Install dev dependencies
-        run: pip install -e ".[dev]"
+          python-version: ${{ matrix.python-version }}
+      # Non-editable install: the tests import the installed package,
+      # so this also checks that the wheel contains everything.
+      - name: Install package and test dependencies
+        run: pip install ".[dev]"
+      - name: Check the tests will use the installed package
+        run: python -c "import handwritten_agent_runtime as p; assert 'site-packages' in p.__file__, p.__file__; print(p.__file__)"
       - name: Run tests
         run: pytest -q
