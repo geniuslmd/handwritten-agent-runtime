@@ -161,7 +161,10 @@ class ToolExecutor:
                 None,
             )
             tool = self.registry.get(call.name)
-            if tool is not None and tool.approval_required:
+            explicit = None if decisions is None else decisions.get(call.id)
+            gated = tool is not None and tool.approval_required
+            # An explicit False is honoured for every call, gated or not.
+            if gated or (explicit is not None and not explicit):
                 yield from self._approval_gate(
                     idx, call, step, trace, outcomes, decisions=decisions
                 )
@@ -235,10 +238,17 @@ class ToolExecutor:
             )
         )
         if not approved:
-            text = (
-                f"error: tool {call.name} requires approval and it was "
-                "denied; the tool was not executed"
-            )
+            tool = self.registry.get(call.name)
+            if tool is not None and tool.approval_required:
+                text = (
+                    f"error: tool {call.name} requires approval and it was "
+                    "denied; the tool was not executed"
+                )
+            else:
+                text = (
+                    f"error: this call to {call.name} was denied by the "
+                    "approver; the tool was not executed"
+                )
             trace.append(
                 TraceEvent(
                     "tool_error",

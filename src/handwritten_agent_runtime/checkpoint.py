@@ -128,11 +128,60 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
     Raises :class:`CheckpointError` if the file is not valid JSON or
     fails :func:`validate_checkpoint`.
     """
+    path = Path(path)
+    if not path.exists() and consumed_path(path).exists():
+        raise CheckpointError(
+            f"checkpoint {path} was already resumed; a checkpoint can be "
+            f"resumed once (the consumed copy is {consumed_path(path).name})"
+        )
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CheckpointError(f"cannot read checkpoint {path}: {exc}") from exc
     return validate_checkpoint(data)
+
+
+def consumed_path(path: str | Path) -> Path:
+    """Where :func:`claim_checkpoint` moves a checkpoint it resumes."""
+    path = Path(path)
+    return path.with_name(path.name + ".consumed")
+
+
+def claim_checkpoint(path: str | Path, loaded: dict[str, Any]) -> Path:
+    """Take a checkpoint out of circulation before resuming it.
+
+    The file is renamed to :func:`consumed_path` with ``os.replace``,
+    which is atomic: when several resumes race, exactly one rename
+    succeeds and the others get :class:`CheckpointError`, so pending
+    tool calls run at most once. ``loaded`` is the content the caller
+    read earlier; if the claimed file differs (it was rewritten in
+    between), the claim is undone where possible and refused. Returns
+    the consumed path.
+    """
+    path = Path(path)
+    claimed = consumed_path(path)
+    try:
+        os.replace(path, claimed)
+    except FileNotFoundError:
+        raise CheckpointError(
+            f"checkpoint {path} was already resumed; a checkpoint can be "
+            "resumed once"
+        ) from None
+    try:
+        current = json.loads(claimed.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        current = None
+    if current != loaded:
+        try:  # put it back unless a newer checkpoint took its place
+            os.link(claimed, path)
+            os.unlink(claimed)
+        except OSError:
+            pass
+        raise CheckpointError(
+            f"checkpoint {path} changed while it was being resumed; "
+            "load it again"
+        )
+    return claimed
 
 
 def write_checkpoint_file(path: str | Path, payload: dict[str, Any]) -> None:
@@ -166,6 +215,8 @@ def write_checkpoint_file(path: str | Path, payload: dict[str, Any]) -> None:
 __all__ = [
     "CHECKPOINT_VERSION",
     "CheckpointError",
+    "claim_checkpoint",
+    "consumed_path",
     "load_checkpoint",
     "validate_checkpoint",
     "write_checkpoint_file",

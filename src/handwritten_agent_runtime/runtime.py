@@ -89,6 +89,7 @@ from typing import Any, Callable, Generator, Iterator, Optional
 from .checkpoint import (
     CHECKPOINT_VERSION,
     CheckpointError,
+    claim_checkpoint,
     load_checkpoint,
     validate_checkpoint,
     write_checkpoint_file,
@@ -441,6 +442,15 @@ class Agent:
         pending approval-required calls and ``approval_decisions`` does
         not cover all of them, the run pauses again (rewriting the
         checkpoint) without executing anything.
+
+        Otherwise the checkpoint is consumed before any pending call
+        runs: it is atomically renamed to ``<name>.consumed`` (see
+        :func:`~handwritten_agent_runtime.checkpoint.claim_checkpoint`),
+        and resuming it again raises :class:`CheckpointError`. If the
+        resumed run pauses or stops resumably again, it writes a new
+        checkpoint at the same path, which can be resumed once in turn.
+        A False decision is honoured for every pending call, gated or
+        not; True only matters for approval-required tools.
         """
         opts = RunOptions.merge(options, overrides)
         return self._resume_events(
@@ -539,6 +549,11 @@ class Agent:
                 )
                 yield stopped
                 return
+
+        # Claim before anything executes: resuming twice must not run
+        # the pending calls twice.
+        claim_checkpoint(checkpoint_path, data)
+        if pending:
             for event, tool_msg in self._executor.run_calls(
                 pending, pending_step, run.trace, decisions=decisions
             ):
