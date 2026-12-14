@@ -196,7 +196,9 @@ def test_baseline_is_a_compact_record_not_a_copy_of_the_results(paths, tmp_path)
     baseline = json.loads(paths["baseline"].read_text(encoding="utf-8"))
     results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert baseline != results
-    assert baseline["format"] == "handwritten-agent-eval-baseline/1"
+    assert baseline["format"] == "handwritten-agent-eval-baseline/2"
+    assert baseline["model"] == "custom"
+    assert baseline["grader_version"] == results["grader_version"]
     entry = baseline["tasks"]["t"]
     assert set(entry) == {"fingerprint", "pass_rate", "passed", "graded"}
     assert entry["fingerprint"] == results["tasks"]["t"]["fingerprint"]
@@ -219,3 +221,73 @@ def test_replay_mode_flags_any_drop(paths, tmp_path):
     data["records"][0]["response"]["content"] = "2 + 2 = 5"
     (cassettes / "t.json").write_text(json.dumps(data), encoding="utf-8")
     assert main(replay) == 1
+
+
+# the baseline also pins the model and the grading code --------------------
+
+
+def test_a_baseline_from_another_model_is_refused(paths):
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"] + ["--runs", "3", "--baseline"], model_factory=_good) == 0
+    data = json.loads(paths["baseline"].read_text(encoding="utf-8"))
+    data["model"] = "ollama/some-other-model"
+    paths["baseline"].write_text(json.dumps(data), encoding="utf-8")
+    assert main(paths["argv"] + ["--runs", "3"], model_factory=_good) == 2
+    assert "taken with model" in paths["report"].read_text(encoding="utf-8")
+
+
+def test_a_baseline_from_other_grading_code_is_refused(paths):
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"] + ["--runs", "3", "--baseline"], model_factory=_good) == 0
+    data = json.loads(paths["baseline"].read_text(encoding="utf-8"))
+    data["grader_version"] = "0" * 16
+    paths["baseline"].write_text(json.dumps(data), encoding="utf-8")
+    assert main(paths["argv"] + ["--runs", "3"], model_factory=_good) == 2
+    assert "grading code changed" in paths["report"].read_text(encoding="utf-8")
+
+
+def test_grader_version_follows_the_grading_sources(monkeypatch, tmp_path):
+    from handwritten_agent_runtime.harness import gate
+
+    before = gate.grader_version()
+    copies = []
+    for source in gate._GRADER_SOURCES:
+        copy = tmp_path / source.name
+        copy.write_bytes(source.read_bytes())
+        copies.append(copy)
+    monkeypatch.setattr(gate, "_GRADER_SOURCES", tuple(copies))
+    assert gate.grader_version() == before
+    copies[0].write_bytes(copies[0].read_bytes() + b"\n# loosened\n")
+    assert gate.grader_version() != before
+
+
+def test_runs_default_to_ten_live_and_one_on_replay(paths, tmp_path):
+    from handwritten_agent_runtime.models import RecordingModel
+
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"], model_factory=_good) == 0
+    results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert results["runs_per_task"] == 10
+    assert all(run["answer"] for run in results["tasks"]["t"]["runs"])
+
+    recorder = RecordingModel(ScriptedModel(["2 + 2 = 4"]))
+    main(paths["argv"] + ["--runs", "1"], model_factory=lambda task: recorder)
+    recorder.save(tmp_path / "cassettes" / "t.json")
+    assert main(paths["argv"] + ["--replay", str(tmp_path / "cassettes")]) == 0
+    results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert results["runs_per_task"] == 1
+
+
+def test_live_run_stops_early_when_the_model_is_unreachable(paths, monkeypatch):
+    from handwritten_agent_runtime.harness import cli
+
+    class Down:
+        def __init__(self, model):
+            pass
+
+        def complete(self, messages, tools):
+            raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(cli, "OllamaModel", lambda model: Down(model))
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"]) == 2

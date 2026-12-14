@@ -12,8 +12,9 @@ import handwritten_agent_runtime
 
 def test_package_imports_only_the_standard_library():
     root = Path(handwritten_agent_runtime.__file__).parent
-    modules = sorted(root.glob("*.py"))
-    assert len(modules) >= 10
+    modules = sorted(root.rglob("*.py"))  # subpackages too
+    assert len(modules) >= 20
+    assert any(p.parent.name == "harness" for p in modules)
     offenders = []
     for path in modules:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -26,5 +27,5 @@ def test_package_imports_only_the_standard_library():
             for name in names:
                 top = name.split(".")[0]
                 if top != "__future__" and top not in sys.stdlib_module_names:
-                    offenders.append(f"{path.name}: import {name}")
+                    offenders.append(f"{path.relative_to(root)}: import {name}")
     assert offenders == []

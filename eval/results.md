@@ -33,19 +33,24 @@ current tasks.
 
 ## Re-running the live eval
 
-From the repository root, with `ollama serve` running and the model
-pulled (`ollama pull qwen2.5:3b-instruct`):
+One command, from the repository root, with `ollama serve` running and
+the model pulled (`ollama pull qwen2.5:3b-instruct`):
 
 ```sh
-# warm the model up once (a cold start can time out and count as an
-# infrastructure failure)
-curl -s http://127.0.0.1:11434/api/generate \
-  -d '{"model":"qwen2.5:3b-instruct","prompt":"ready","stream":false}' >/dev/null
-handwritten-agent-eval --runs 10 --baseline   # 100 runs -> eval/baseline.json
-handwritten-agent-eval --runs 10              # later: compare against it
+handwritten-agent-eval --baseline
 ```
 
-Use at least 10 runs per task. The gate's statistics have little power
+It warms the model up with one call (a cold load would otherwise count
+as an infrastructure failure; an unreachable server exits 2 at once),
+runs every task 10 times (the default for live runs), and writes
+`eval/harness_results.json` (every run's answer, grades and usage),
+`eval/report.md`, and `eval/baseline.json`: the fingerprinted baseline
+(model label, grader version, per-task definition hash and pass
+counts). Later runs compare against it with plain
+`handwritten-agent-eval`; a baseline from another model or other
+grading code is refused (exit 2).
+
+Keep at least 10 runs per task. The gate's statistics have little power
 at small run counts (one-sided Fisher exact test, alpha 0.05, numbers
 computed with `harness.min_detectable_drop` / `fisher_drop_p_value`):
 
