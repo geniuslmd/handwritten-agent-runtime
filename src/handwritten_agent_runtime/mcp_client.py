@@ -24,10 +24,16 @@ without answering, or cannot be started at all surfaces as
 ``BrokenPipeError`` escaping into the agent loop (the runtime turns it
 into an error tool message, like any other tool failure). Reads run
 through a daemon reader thread feeding a queue, so every request has
-a real timeout (``request_timeout_s``). Once the transport breaks
-(EOF, timeout, broken pipe) the client is *broken*: later requests
-fail immediately with the recorded reason instead of blocking again
-on a dead pipe.
+a real timeout: one deadline per request, ``request_timeout_s`` after
+the request was sent. Notifications, responses to other ids and stray
+output do not extend it — a server that chatters progress
+notifications but never answers still times out on schedule.
+``call_tool`` additionally waits at most ``request_timeout_s`` for the
+pipe lock held by a concurrent call. Once the transport breaks (EOF,
+timeout, broken pipe) the client is *broken*: later requests fail
+immediately with the recorded reason instead of blocking again on a
+dead pipe (after a timeout the late response could otherwise be read
+as the answer to the next request).
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ import queue
 import re
 import subprocess
 import threading
+import time
 from typing import Any, Iterable, Optional
 
 from .runtime import Tool, ToolRegistry
@@ -163,10 +170,19 @@ class McpStdioClient:
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         """Call a tool; return its text content. Raises McpError on failure."""
-        with self._lock:  # one stdio pipe = one conversation at a time
+        # one stdio pipe = one conversation at a time
+        if not self._lock.acquire(timeout=self.request_timeout_s):
+            raise McpError(
+                f"MCP tools/call {name}: timed out after "
+                f"{self.request_timeout_s}s waiting for another call on "
+                "the same server to finish"
+            )
+        try:
             result = self._request(
                 "tools/call", {"name": name, "arguments": arguments}
             )
+        finally:
+            self._lock.release()
         parts: list[str] = []
         for item in result.get("content", []):
             if item.get("type") == "text":
@@ -188,8 +204,11 @@ class McpStdioClient:
         self._send(
             {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         )
+        # One deadline for the whole request, fixed at send time: lines
+        # that are not our response must not restart the clock.
+        deadline = time.monotonic() + self.request_timeout_s
         while True:
-            message = self._read_message()
+            message = self._read_message(deadline)
             if message.get("id") != request_id:
                 # a notification or someone else's response; keep reading
                 continue
@@ -229,12 +248,17 @@ class McpStdioClient:
                 f"failed to send to the MCP server: {exc}"
             ) from exc
 
-    def _read_message(self) -> dict[str, Any]:
+    def _read_message(self, deadline: float) -> dict[str, Any]:
+        """Next JSON object from the server, or McpError at ``deadline``
+        (a ``time.monotonic()`` value)."""
         self._require_proc()
         self._fail_if_broken()
         while True:
+            remaining = deadline - time.monotonic()
             try:
-                line = self._inbox.get(timeout=self.request_timeout_s)
+                if remaining <= 0:
+                    raise queue.Empty
+                line = self._inbox.get(timeout=remaining)
             except queue.Empty:
                 raise self._mark_broken(
                     f"timed out after {self.request_timeout_s}s waiting "

@@ -11,6 +11,7 @@ model can react to.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -111,3 +112,33 @@ def test_agent_run_survives_an_mcp_server_crash():
     assert any(
         e.kind == "tool_error" and "MCP" in e.detail for e in result.trace
     )
+
+
+def test_chatty_server_cannot_extend_the_request_deadline():
+    """Notifications are not answers: a server that keeps sending
+    progress notifications but never responds must still hit the
+    request timeout, measured from when the request was sent."""
+    client = _client("chatty-on-call", timeout=1.0)
+    outcome: dict = {}
+
+    def call() -> None:
+        try:
+            client.call_tool("ping", {"text": "hi"})
+            outcome["error"] = None
+        except McpError as exc:
+            outcome["error"] = exc
+
+    try:
+        client.start()
+        started = time.monotonic()
+        worker = threading.Thread(target=call, daemon=True)
+        worker.start()
+        worker.join(timeout=8)
+        elapsed = time.monotonic() - started
+        assert not worker.is_alive(), "call_tool kept waiting past its deadline"
+        assert isinstance(outcome.get("error"), McpError)
+        assert "timed out" in str(outcome["error"])
+        assert elapsed < 3
+        assert client.broken
+    finally:
+        client.close()
