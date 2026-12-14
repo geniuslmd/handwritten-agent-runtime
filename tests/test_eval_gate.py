@@ -1,0 +1,125 @@
+"""The eval gate must mean something.
+
+- A run in which nothing was graded (model server down) is not a pass.
+- One flaky run out of three is noise, not a regression; a collapse
+  is a regression. Both are decided by a one-sided Fisher exact test.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from handwritten_agent_runtime.harness import (
+    compare_suites,
+    fisher_drop_p_value,
+    main,
+    min_detectable_drop,
+)
+from handwritten_agent_runtime.models import ScriptedModel
+
+TASK = {
+    "id": "t",
+    "prompt": "What is 2 + 2?",
+    "tools": ["calculator"],
+    "graders": [{"type": "answer_contains", "terms": ["4"]}],
+}
+
+
+def _good(task):
+    return ScriptedModel(["2 + 2 = 4"])
+
+
+def _bad(task):
+    return ScriptedModel(["no idea"])
+
+
+def _dead(task):
+    return ScriptedModel(["never"], fail_times=99)
+
+
+def _sequence(*factories):
+    it = iter(factories)
+    return lambda task: next(it)(task)
+
+
+@pytest.fixture
+def paths(tmp_path):
+    tasks = tmp_path / "tasks.json"
+    tasks.write_text(json.dumps({"tasks": [TASK]}), encoding="utf-8")
+    return {
+        "tasks": tasks,
+        "argv": [
+            "--tasks", str(tasks),
+            "--report", str(tmp_path / "report.md"),
+            "--results", str(tmp_path / "results.json"),
+            "--baseline-file", str(tmp_path / "baseline.json"),
+        ],
+        "report": tmp_path / "report.md",
+        "baseline": tmp_path / "baseline.json",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _no_backoff(monkeypatch):
+    # dead models retry with backoff; keep the tests fast
+    import handwritten_agent_runtime.runtime as runtime
+
+    monkeypatch.setattr(runtime.time, "sleep", lambda s: None)
+
+
+def test_fisher_p_values():
+    assert fisher_drop_p_value(3, 3, 3, 3) == 1.0
+    assert fisher_drop_p_value(3, 3, 2, 3) == pytest.approx(0.5)
+    assert fisher_drop_p_value(3, 3, 0, 3) == pytest.approx(0.05)
+    assert min_detectable_drop(3, 0.05) == 0
+    assert min_detectable_drop(2, 0.05) is None
+    assert min_detectable_drop(10, 0.05) == 6
+
+
+def test_one_flaky_run_is_noise_not_a_regression():
+    base = {"tasks": {"t": {"pass_rate": 1.0, "passed": 3, "graded": 3}}}
+    cur = {"tasks": {"t": {"pass_rate": 2 / 3, "passed": 2, "graded": 3}}}
+    comparison = compare_suites(base, cur)
+    assert comparison["regressions"] == []
+    assert [e["task"] for e in comparison["noise"]] == ["t"]
+
+
+def test_all_infra_failures_fail_the_gate(paths):
+    assert main(paths["argv"] + ["--runs", "3", "--baseline"],
+                model_factory=_good) == 0
+    code = main(paths["argv"] + ["--runs", "3"], model_factory=_dead)
+    assert code == 2
+    report = paths["report"].read_text(encoding="utf-8")
+    assert "not valid evidence" in report
+    assert "no graded runs" in report
+
+
+def test_invalid_run_is_not_saved_as_baseline(paths):
+    code = main(paths["argv"] + ["--runs", "2", "--baseline"],
+                model_factory=_dead)
+    assert code == 2
+    assert not paths["baseline"].exists()
+
+
+def test_infra_rate_above_threshold_fails_the_gate(paths):
+    main(paths["argv"] + ["--runs", "3", "--baseline"], model_factory=_good)
+    code = main(paths["argv"] + ["--runs", "3"],
+                model_factory=_sequence(_good, _dead, _dead))
+    assert code == 2
+
+
+def test_single_flaky_run_passes_and_collapse_fails(paths):
+    main(paths["argv"] + ["--runs", "3", "--baseline"], model_factory=_good)
+    assert main(paths["argv"] + ["--runs", "3"],
+                model_factory=_sequence(_good, _good, _bad)) == 0
+    assert "within noise" in paths["report"].read_text(encoding="utf-8")
+    assert main(paths["argv"] + ["--runs", "3"], model_factory=_bad) == 1
+    assert "Regressions" in paths["report"].read_text(encoding="utf-8")
+
+
+def test_results_keep_the_answer_for_auditing(paths, tmp_path):
+    main(paths["argv"] + ["--runs", "1"], model_factory=_bad)
+    data = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert data["tasks"]["t"]["runs"][0]["answer"] == "no idea"

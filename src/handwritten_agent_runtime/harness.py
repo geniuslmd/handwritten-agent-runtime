@@ -67,16 +67,32 @@ calls) — an accounting signal, not billing data.
 Baseline gate: ``handwritten-agent-eval --baseline`` (or ``python -m
 handwritten_agent_runtime.harness --baseline``) snapshots the
 current results to ``eval/baseline.json``. A normal run compares
-against the baseline, lists regressions (pass rate dropped) and
-improvements, and exits non-zero when regressions exist — so the
-suite can gate CI. Without a baseline the run still works and the
-report says so.
+against the baseline and exits with:
+
+- ``2`` — the run is not evidence of anything: no run was graded at
+  all, the share of infrastructure failures exceeds
+  ``--max-infra-rate`` (default 0.2), or a task the baseline measured
+  has no graded run now. (A suite where Ollama was down must not
+  "pass" with "no regressions".) ``--baseline`` refuses to snapshot
+  such a run, too.
+- ``1`` — a statistically significant regression: a one-sided Fisher
+  exact test on passed/graded counts gives ``p <= --alpha`` (default
+  0.05) for a task, or for all common tasks pooled. Pass-rate drops
+  that are not significant are reported as noise and do not fail the
+  gate: with 3 runs per task, a single flaky run (3/3 -> 2/3, p=0.5)
+  is not a regression, and only 3/3 -> 0/3 (p=0.05) is. The report
+  states the smallest detectable drop for the run count used; raise
+  ``--runs`` for a more sensitive gate.
+- ``0`` — otherwise.
+
+Without a baseline the run still works and the report says so.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -433,6 +449,8 @@ class RunRecord:
     grounding_rate: Optional[float] = None
     # Estimated total tokens of the run (runtime usage accounting).
     tokens_est: int = 0
+    # The final answer (truncated), so failures can be audited later.
+    answer: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -445,6 +463,7 @@ class RunRecord:
             "note": self.note,
             "grounding_rate": self.grounding_rate,
             "tokens_est": self.tokens_est,
+            "answer": self.answer,
         }
 
 
@@ -512,6 +531,22 @@ class SuiteResult:
     runs_per_task: int
     tasks: list[TaskResult]
     created_at: str = ""
+
+    @property
+    def total_runs(self) -> int:
+        return sum(len(t.runs) for t in self.tasks)
+
+    @property
+    def graded_runs(self) -> int:
+        return sum(t.graded_runs for t in self.tasks)
+
+    @property
+    def infra_runs(self) -> int:
+        return sum(t.infra_runs for t in self.tasks)
+
+    @property
+    def infra_rate(self) -> float:
+        return self.infra_runs / self.total_runs if self.total_runs else 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -633,6 +668,7 @@ def run_suite(
                     tokens_est=(
                         result.usage.total_tokens_est if result.usage else 0
                     ),
+                    answer=(result.answer or "")[:2000] or None,
                 )
             )
         suite.tasks.append(task_result)
@@ -655,40 +691,141 @@ def load_baseline(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def fisher_drop_p_value(
+    base_passed: int, base_graded: int, cur_passed: int, cur_graded: int
+) -> float:
+    """One-sided Fisher exact test for "the pass rate dropped".
+
+    Conditioned on the total number of passes, the current passes are
+    hypergeometric; the p-value is the probability of seeing this many
+    or fewer passes in the current runs if both sets of runs came from
+    the same pass rate. Small values mean the drop is unlikely to be
+    run-to-run noise.
+    """
+    total = base_graded + cur_graded
+    successes = base_passed + cur_passed
+    if cur_graded == 0 or base_graded == 0:
+        return 1.0
+    denominator = math.comb(total, cur_graded)
+    low = max(0, cur_graded - (total - successes))
+    p = sum(
+        math.comb(successes, k) * math.comb(total - successes, cur_graded - k)
+        for k in range(low, cur_passed + 1)
+    )
+    return p / denominator
+
+
+def min_detectable_drop(runs: int, alpha: float) -> Optional[int]:
+    """Fewest passes (out of ``runs``) that a perfect ``runs/runs``
+    baseline must fall to before the drop is significant at ``alpha``;
+    None when no drop at this run count can be."""
+    for passed in range(runs - 1, -1, -1):
+        if fisher_drop_p_value(runs, runs, passed, runs) <= alpha:
+            return passed
+    return None
+
+
+def _counts(entry: dict[str, Any]) -> tuple[int, int]:
+    return int(entry.get("passed") or 0), int(entry.get("graded") or 0)
+
+
 def compare_suites(
-    baseline: dict[str, Any], current: dict[str, Any]
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    alpha: float = 0.05,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Compare per-task pass rates; regressions are drops."""
+    """Compare per-task pass counts against a baseline.
+
+    A drop is a *regression* only when the one-sided Fisher exact test
+    (:func:`fisher_drop_p_value`) gives ``p <= alpha``; smaller drops
+    are listed under ``noise``. The same test runs on the pass counts
+    pooled over all tasks present in both (``suite_regression``).
+    Tasks measured in the baseline but with no graded run now are
+    listed under ``unmeasured``: their regression status is unknown.
+    """
     regressions: list[dict[str, Any]] = []
     improvements: list[dict[str, Any]] = []
+    noise: list[dict[str, Any]] = []
+    unmeasured: list[dict[str, Any]] = []
     new_tasks: list[dict[str, Any]] = []
     removed_tasks: list[dict[str, Any]] = []
     base_tasks = baseline.get("tasks", {})
     cur_tasks = current.get("tasks", {})
+    pooled = [0, 0, 0, 0]
     for task_id, cur in cur_tasks.items():
         if task_id not in base_tasks:
             new_tasks.append({"task": task_id, "current": cur.get("pass_rate")})
             continue
-        base_rate = base_tasks[task_id].get("pass_rate")
+        base = base_tasks[task_id]
+        base_rate = base.get("pass_rate")
         cur_rate = cur.get("pass_rate")
-        if base_rate is None or cur_rate is None:
+        if base_rate is None:
             continue
-        entry = {"task": task_id, "baseline": base_rate, "current": cur_rate}
+        if cur_rate is None:
+            unmeasured.append({"task": task_id, "baseline": base_rate})
+            continue
+        bp, bg = _counts(base)
+        cp, cg = _counts(cur)
+        pooled = [pooled[0] + bp, pooled[1] + bg, pooled[2] + cp, pooled[3] + cg]
+        entry = {
+            "task": task_id,
+            "baseline": base_rate,
+            "current": cur_rate,
+            "baseline_counts": [bp, bg],
+            "current_counts": [cp, cg],
+        }
         if cur_rate < base_rate:
-            regressions.append(entry)
+            entry["p_value"] = fisher_drop_p_value(bp, bg, cp, cg)
+            (regressions if entry["p_value"] <= alpha else noise).append(entry)
         elif cur_rate > base_rate:
-            improvements.append(entry)
+            entry["p_value"] = fisher_drop_p_value(cp, cg, bp, bg)
+            (improvements if entry["p_value"] <= alpha else noise).append(entry)
     for task_id in base_tasks:
         if task_id not in cur_tasks:
             removed_tasks.append(
                 {"task": task_id, "baseline": base_tasks[task_id].get("pass_rate")}
             )
+    suite_regression: list[dict[str, Any]] = []
+    bp, bg, cp, cg = pooled
+    if bg and cg and cp / cg < bp / bg:
+        p_value = fisher_drop_p_value(bp, bg, cp, cg)
+        if p_value <= alpha:
+            suite_regression.append(
+                {
+                    "task": "(all common tasks pooled)",
+                    "baseline": bp / bg,
+                    "current": cp / cg,
+                    "baseline_counts": [bp, bg],
+                    "current_counts": [cp, cg],
+                    "p_value": p_value,
+                }
+            )
     return {
         "regressions": regressions,
+        "suite_regression": suite_regression,
         "improvements": improvements,
+        "noise": noise,
+        "unmeasured": unmeasured,
         "new_tasks": new_tasks,
         "removed_tasks": removed_tasks,
     }
+
+
+def gate_problems(suite: "SuiteResult", max_infra_rate: float) -> list[str]:
+    """Reasons this run cannot serve as evidence (empty when it can)."""
+    problems: list[str] = []
+    if suite.graded_runs == 0:
+        problems.append(
+            f"no graded runs: all {suite.total_runs} run(s) were "
+            "infrastructure failures (is the model server up?)"
+        )
+    elif suite.infra_rate > max_infra_rate:
+        problems.append(
+            f"infrastructure failure rate {suite.infra_rate:.0%} "
+            f"({suite.infra_runs}/{suite.total_runs}) exceeds "
+            f"--max-infra-rate {max_infra_rate:.0%}"
+        )
+    return problems
 
 
 # ---------------------------------------------------------------------------
@@ -704,14 +841,25 @@ def render_report(
     suite: SuiteResult,
     comparison: Optional[dict[str, list[dict[str, Any]]]] = None,
     baseline_note: Optional[str] = None,
+    alpha: float = 0.05,
+    gate_notes: Optional[list[str]] = None,
 ) -> str:
+    detectable = min_detectable_drop(suite.runs_per_task, alpha)
     lines = [
         "# Eval report",
         "",
         f"- model: {suite.model_label}",
         f"- created: {suite.created_at}",
         f"- runs per task: {suite.runs_per_task}",
+        f"- graded runs: {suite.graded_runs}/{suite.total_runs} "
+        f"(infrastructure failures: {suite.infra_runs})",
         "",
+    ]
+    if gate_notes:
+        lines += ["**This run is not valid evidence:**", ""]
+        lines += [f"- {note}" for note in gate_notes]
+        lines.append("")
+    lines += [
         "## Results",
         "",
         "| task | pass rate | passed/graded | infra failures | grounding rate | avg tokens (est) |",
@@ -756,25 +904,46 @@ def render_report(
         if baseline_note:
             lines.append(baseline_note)
             lines.append("")
-        if comparison["regressions"]:
-            lines.append("**Regressions** (pass rate dropped):")
-            for entry in comparison["regressions"]:
-                lines.append(
-                    f"- {entry['task']}: "
-                    f"{_rate_text(entry['baseline'])} -> "
-                    f"{_rate_text(entry['current'])}"
-                )
-            lines.append("")
-        if comparison["improvements"]:
-            lines.append("Improvements:")
-            for entry in comparison["improvements"]:
-                lines.append(
-                    f"- {entry['task']}: "
-                    f"{_rate_text(entry['baseline'])} -> "
-                    f"{_rate_text(entry['current'])}"
-                )
-            lines.append("")
-        if not comparison["regressions"] and not comparison["improvements"]:
+        lines.append(
+            f"Changes are tested with a one-sided Fisher exact test at "
+            f"alpha={alpha}. "
+            + (
+                f"With {suite.runs_per_task} run(s) per task, a task "
+                f"that passed {suite.runs_per_task}/{suite.runs_per_task} "
+                "in the baseline is flagged only at "
+                f"{detectable}/{suite.runs_per_task} or below."
+                if detectable is not None
+                else f"With {suite.runs_per_task} run(s) per task no "
+                "single-task drop can be significant; only the pooled "
+                "suite-level test can flag a regression."
+            )
+        )
+        lines.append("")
+
+        def change(entry: dict[str, Any]) -> str:
+            text = (
+                f"- {entry['task']}: {_rate_text(entry['baseline'])} -> "
+                f"{_rate_text(entry.get('current'))}"
+            )
+            if "current_counts" in entry:
+                bp, bg = entry["baseline_counts"]
+                cp, cg = entry["current_counts"]
+                text += f" ({bp}/{bg} -> {cp}/{cg}, p={entry['p_value']:.3f})"
+            return text
+
+        sections = [
+            ("**Regressions** (significant pass-rate drop):", "regressions"),
+            ("**Suite-level regression** (pooled):", "suite_regression"),
+            ("**Unmeasured** (no graded run now; status unknown):", "unmeasured"),
+            ("Improvements (significant):", "improvements"),
+            ("Changes within noise (not significant):", "noise"),
+        ]
+        for title, key in sections:
+            if comparison.get(key):
+                lines.append(title)
+                lines.extend(change(e) for e in comparison[key])
+                lines.append("")
+        if not any(comparison.get(key) for _, key in sections):
             lines.append("No pass-rate changes versus the baseline.")
             lines.append("")
         for entry in comparison["new_tasks"]:
@@ -798,9 +967,14 @@ def load_tasks(path: str | Path) -> tuple[list[dict], Optional[str]]:
     return list(data.get("tasks", [])), data.get("system_prompt")
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(
+    argv: Optional[list[str]] = None,
+    model_factory: Optional[Callable[[dict], Any]] = None,
+) -> int:
+    """CLI entry point. ``model_factory`` overrides the Ollama model
+    (used by tests); exit codes are described in the module docstring."""
     parser = argparse.ArgumentParser(
-        prog="handwritten_agent_runtime.harness",
+        prog="handwritten-agent-eval",
         description="Run the eval suite (tasks as data) with a baseline gate.",
     )
     parser.add_argument("--tasks", default="eval/tasks.json")
@@ -817,16 +991,31 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--baseline",
         action="store_true",
-        help="snapshot this run as the new baseline and exit 0",
+        help="snapshot this run as the new baseline (refused for runs "
+        "with no graded runs or too many infrastructure failures)",
+    )
+    parser.add_argument(
+        "--alpha", type=float, default=0.05,
+        help="significance level of the regression test (default 0.05)",
+    )
+    parser.add_argument(
+        "--max-infra-rate", type=float, default=0.2,
+        help="fail when more than this share of runs are infrastructure "
+        "failures (default 0.2)",
     )
     args = parser.parse_args(argv)
 
     tasks, system_prompt = load_tasks(args.tasks)
+    if model_factory is None:
+        model_factory = lambda task: OllamaModel(model=args.model)  # noqa: E731
+        model_label = f"ollama/{args.model}"
+    else:
+        model_label = "custom"
     suite = run_suite(
         tasks,
-        model_factory=lambda task: OllamaModel(model=args.model),
+        model_factory=model_factory,
         runs=args.runs,
-        model_label=f"ollama/{args.model}",
+        model_label=model_label,
         system_prompt=system_prompt,
     )
     current = suite.to_dict()
@@ -839,8 +1028,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"({task.passed_runs}/{task.graded_runs}, infra={task.infra_runs})"
         )
 
+    problems = gate_problems(suite, args.max_infra_rate)
     baseline_path = Path(args.baseline_file)
     if args.baseline:
+        if problems:
+            report = render_report(
+                suite, baseline_note="Baseline NOT saved.",
+                alpha=args.alpha, gate_notes=problems,
+            )
+            Path(args.report).write_text(report, encoding="utf-8")
+            print("INVALID RUN, baseline not saved: " + "; ".join(problems))
+            return 2
         save_baseline(suite, baseline_path)
         report = render_report(
             suite,
@@ -849,34 +1047,57 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"Baseline created from this run and saved to "
                 f"{baseline_path.name}; no comparison performed."
             ),
+            alpha=args.alpha,
         )
         Path(args.report).write_text(report, encoding="utf-8")
         print(f"baseline saved to {baseline_path}")
         return 0
 
-    if baseline_path.exists():
-        comparison = compare_suites(load_baseline(baseline_path), current)
-        report = render_report(suite, comparison=comparison)
+    if not baseline_path.exists():
+        report = render_report(
+            suite,
+            comparison=None,
+            baseline_note=(
+                "No baseline found; comparison skipped. Run with --baseline "
+                "to snapshot one."
+            ),
+            alpha=args.alpha,
+            gate_notes=problems,
+        )
         Path(args.report).write_text(report, encoding="utf-8")
-        if comparison["regressions"]:
-            print(
-                "REGRESSIONS: "
-                + ", ".join(e["task"] for e in comparison["regressions"])
-            )
-            return 1
-        print("no regressions versus baseline")
+        if problems:
+            print("INVALID RUN: " + "; ".join(problems))
+            return 2
+        print("no baseline found; comparison skipped")
         return 0
 
+    comparison = compare_suites(
+        load_baseline(baseline_path), current, alpha=args.alpha
+    )
+    if comparison["unmeasured"]:
+        problems.append(
+            "tasks measured in the baseline have no graded run now: "
+            + ", ".join(e["task"] for e in comparison["unmeasured"])
+        )
     report = render_report(
-        suite,
-        comparison=None,
-        baseline_note=(
-            "No baseline found; comparison skipped. Run with --baseline "
-            "to snapshot one."
-        ),
+        suite, comparison=comparison, alpha=args.alpha, gate_notes=problems
     )
     Path(args.report).write_text(report, encoding="utf-8")
-    print("no baseline found; comparison skipped")
+    if problems:
+        print("INVALID RUN: " + "; ".join(problems))
+        return 2
+    flagged = comparison["regressions"] + comparison["suite_regression"]
+    if flagged:
+        print("REGRESSIONS: " + ", ".join(e["task"] for e in flagged))
+        return 1
+    if comparison["noise"]:
+        print(
+            "no significant regressions (changes within noise: "
+            + ", ".join(e["task"] for e in comparison["noise"])
+            + ")"
+        )
+    else:
+        print("no regressions versus baseline")
     return 0
 
 

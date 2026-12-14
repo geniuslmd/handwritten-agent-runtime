@@ -230,13 +230,13 @@ def test_runner_excludes_infra_failures():
 
 
 def test_regression_detection_between_result_sets(tmp_path):
-    good = run_suite([PASS_TASK], _passing_model, runs=1, model_label="scripted")
+    good = run_suite([PASS_TASK], _passing_model, runs=5, model_label="scripted")
     baseline_path = tmp_path / "baseline.json"
     save_baseline(good, baseline_path)
     baseline = load_baseline(baseline_path)
     assert baseline["tasks"]["t-pass"]["pass_rate"] == 1.0
 
-    bad = run_suite([PASS_TASK], _failing_model, runs=1, model_label="scripted")
+    bad = run_suite([PASS_TASK], _failing_model, runs=5, model_label="scripted")
     comparison = compare_suites(baseline, bad.to_dict())
     assert [e["task"] for e in comparison["regressions"]] == ["t-pass"]
     assert comparison["improvements"] == []
@@ -247,8 +247,8 @@ def test_regression_detection_between_result_sets(tmp_path):
 
 
 def test_report_renders_rates_and_regressions():
-    good = run_suite([PASS_TASK], _passing_model, runs=1, model_label="scripted")
-    bad = run_suite([PASS_TASK], _failing_model, runs=1, model_label="scripted")
+    good = run_suite([PASS_TASK], _passing_model, runs=5, model_label="scripted")
+    bad = run_suite([PASS_TASK], _failing_model, runs=5, model_label="scripted")
     comparison = compare_suites(good.to_dict(), bad.to_dict())
     report = render_report(bad, comparison=comparison)
     assert "t-pass" in report
