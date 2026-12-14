@@ -1,0 +1,172 @@
+"""Checkpoint files: validation on load, atomic writes."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .messages import ROLES
+
+# --------------------------------------------------------------------------
+# Checkpoints
+# --------------------------------------------------------------------------
+
+CHECKPOINT_VERSION = 1
+_CHECKPOINT_STOP_REASONS = ("awaiting_approval", "max_steps", "budget_exceeded")
+
+
+class CheckpointError(ValueError):
+    """A checkpoint file is unreadable, malformed or inconsistent."""
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_call(raw: Any, where: str) -> None:
+    if not isinstance(raw, dict):
+        raise CheckpointError(f"{where}: expected an object")
+    if not isinstance(raw.get("id"), str) or not raw["id"]:
+        raise CheckpointError(f"{where}: id must be a non-empty string")
+    if not isinstance(raw.get("name"), str) or not raw["name"]:
+        raise CheckpointError(f"{where}: name must be a non-empty string")
+    if not isinstance(raw.get("arguments", {}), dict):
+        raise CheckpointError(f"{where}: arguments must be an object")
+
+
+def validate_checkpoint(data: Any) -> dict[str, Any]:
+    """Check a checkpoint's structure and internal consistency.
+
+    Returns ``data`` unchanged, or raises :class:`CheckpointError`.
+    Besides shapes and types, it checks that every pending call is one
+    of the tool calls of the final assistant message — exactly as the
+    model requested it, still unanswered — so that resuming can only
+    execute what the paused run actually asked for.
+    """
+    if not isinstance(data, dict):
+        raise CheckpointError("checkpoint must be a JSON object")
+    if data.get("version") != CHECKPOINT_VERSION:
+        raise CheckpointError(
+            f"unsupported checkpoint version {data.get('version')!r} "
+            f"(expected {CHECKPOINT_VERSION})"
+        )
+    if data.get("stop_reason") not in _CHECKPOINT_STOP_REASONS:
+        raise CheckpointError(
+            f"unexpected stop_reason {data.get('stop_reason')!r}"
+        )
+    steps_used = data.get("steps_used")
+    if not _is_int(steps_used) or steps_used < 0:
+        raise CheckpointError("steps_used must be a non-negative integer")
+    pending_step = data.get("pending_step")
+    if pending_step is not None and (not _is_int(pending_step) or pending_step < 0):
+        raise CheckpointError("pending_step must be a non-negative integer or null")
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        raise CheckpointError("messages must be a list")
+    for n, raw in enumerate(messages):
+        if not isinstance(raw, dict):
+            raise CheckpointError(f"messages[{n}]: expected an object")
+        if raw.get("role") not in ROLES:
+            raise CheckpointError(f"messages[{n}]: unknown role {raw.get('role')!r}")
+        if not isinstance(raw.get("content", ""), str):
+            raise CheckpointError(f"messages[{n}]: content must be a string")
+        calls = raw.get("tool_calls", [])
+        if not isinstance(calls, list):
+            raise CheckpointError(f"messages[{n}]: tool_calls must be a list")
+        for k, call in enumerate(calls):
+            _check_call(call, f"messages[{n}].tool_calls[{k}]")
+        if raw.get("tool_call_id") is not None and not isinstance(
+            raw["tool_call_id"], str
+        ):
+            raise CheckpointError(f"messages[{n}]: tool_call_id must be a string")
+    trace = data.get("trace")
+    if not isinstance(trace, list) or not all(
+        isinstance(span, dict) and isinstance(span.get("kind"), str)
+        for span in trace
+    ):
+        raise CheckpointError("trace must be a list of span objects")
+    usage = data.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        raise CheckpointError("usage must be an object or null")
+    pending = data.get("pending_calls", [])
+    if not isinstance(pending, list):
+        raise CheckpointError("pending_calls must be a list")
+    for k, call in enumerate(pending):
+        _check_call(call, f"pending_calls[{k}]")
+    if pending:
+        if data["stop_reason"] != "awaiting_approval":
+            raise CheckpointError(
+                "pending_calls present but stop_reason is not awaiting_approval"
+            )
+        last = messages[-1] if messages else {}
+        if last.get("role") != "assistant":
+            raise CheckpointError(
+                "pending calls must answer the final assistant message"
+            )
+        requested = {
+            c["id"]: (c["name"], c.get("arguments", {}))
+            for c in last.get("tool_calls", [])
+        }
+        ids = [c["id"] for c in pending]
+        if len(set(ids)) != len(ids):
+            raise CheckpointError("pending call ids are not unique")
+        for call in pending:
+            if requested.get(call["id"]) != (call["name"], call.get("arguments", {})):
+                raise CheckpointError(
+                    f"pending call {call['id']!r} does not match a tool call "
+                    "of the final assistant message"
+                )
+    return data
+
+
+def load_checkpoint(path: str | Path) -> dict[str, Any]:
+    """Read and validate a checkpoint written by a paused/exhausted run.
+
+    Raises :class:`CheckpointError` if the file is not valid JSON or
+    fails :func:`validate_checkpoint`.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CheckpointError(f"cannot read checkpoint {path}: {exc}") from exc
+    return validate_checkpoint(data)
+
+
+def write_checkpoint_file(path: str | Path, payload: dict[str, Any]) -> None:
+    """Write ``payload`` to ``path`` atomically.
+
+    The JSON goes to a temp file in the same directory, is fsynced, and
+    is ``os.replace()``d over the target: a crash at any point leaves
+    either the old checkpoint or the new one, never a truncated mix.
+    """
+    target = Path(path)
+    if target.parent and str(target.parent) not in ("", "."):
+        target.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+__all__ = [
+    "CHECKPOINT_VERSION",
+    "CheckpointError",
+    "load_checkpoint",
+    "validate_checkpoint",
+    "write_checkpoint_file",
+]
