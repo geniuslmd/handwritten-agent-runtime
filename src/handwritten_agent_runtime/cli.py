@@ -30,8 +30,10 @@ def run_scripted() -> int:
     """Deterministic demo: one run that uses all three tools in sequence."""
     script = [
         {"tool_calls": [{"name": "calculator", "arguments": {"expression": "12 * (3 + 4)"}}]},
-        {"tool_calls": [{"name": "unit_convert", "arguments": {"value": 5, "from_unit": "km", "to_unit": "mi"}}]},
-        {"tool_calls": [{"name": "kb_search", "arguments": {"query": "why do agents need stop conditions"}}]},
+        {"tool_calls": [{"name": "unit_convert",
+                         "arguments": {"value": 5, "from_unit": "km", "to_unit": "mi"}}]},
+        {"tool_calls": [{"name": "kb_search",
+                         "arguments": {"query": "why do agents need stop conditions"}}]},
         "12 * (3 + 4) = 84; 5 km is about 3.11 miles; and the knowledge base "
         "says agents need stop conditions so a model cannot request tools "
         "forever — hitting the step limit is a normal stopped state.",

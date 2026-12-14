@@ -7,7 +7,7 @@ involved; the loop's behaviour is fully reproducible.
 from __future__ import annotations
 
 from handwritten_agent_runtime.models import AlwaysToolModel, ScriptedModel
-from handwritten_agent_runtime.runtime import Agent, ToolRegistry
+from handwritten_agent_runtime.runtime import Agent
 from handwritten_agent_runtime.tools import build_registry
 
 
@@ -53,7 +53,8 @@ def test_single_tool_call_then_answer():
 def test_two_tool_chain():
     script = [
         {"tool_calls": [{"name": "calculator", "arguments": {"expression": "100 / 4"}}]},
-        {"tool_calls": [{"name": "unit_convert", "arguments": {"value": 25, "from_unit": "km", "to_unit": "mi"}}]},
+        {"tool_calls": [{"name": "unit_convert",
+                         "arguments": {"value": 25, "from_unit": "km", "to_unit": "mi"}}]},
         "100 / 4 = 25, and 25 km is about 15.53 miles.",
     ]
     result = make_agent(script).run("Divide 100 by 4, then convert that many km to miles")

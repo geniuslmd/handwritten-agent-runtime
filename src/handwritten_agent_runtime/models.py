@@ -25,7 +25,7 @@ import json
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 from .runtime import Message, Model, ModelResponse, ToolCall
 
@@ -82,8 +82,8 @@ class RecordingModel:
     def __init__(
         self,
         inner: Model,
-        path: Optional[Union[str, Path]] = None,
-        meta: Optional[dict[str, Any]] = None,
+        path: str | Path | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> None:
         self.inner = inner
         self.path = Path(path) if path is not None else None
@@ -114,7 +114,7 @@ class RecordingModel:
         data["records"] = self.records
         return data
 
-    def save(self, path: Union[str, Path]) -> None:
+    def save(self, path: str | Path) -> None:
         target = Path(path)
         if target.parent and str(target.parent) not in ("", "."):
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -138,7 +138,7 @@ class ReplayModel:
     """
 
     def __init__(
-        self, source: Union[str, Path, dict[str, Any]], strict: bool = True
+        self, source: str | Path | dict[str, Any], strict: bool = True
     ) -> None:
         if isinstance(source, (str, Path)):
             data = json.loads(Path(source).read_text(encoding="utf-8"))
@@ -191,7 +191,7 @@ class ReplayModel:
         expected_messages = recorded.get("messages", [])
         if actual_messages != expected_messages:
             for i, (actual, expected) in enumerate(
-                zip(actual_messages, expected_messages)
+                zip(actual_messages, expected_messages, strict=False)
             ):
                 if actual != expected:
                     raise ReplayMismatchError(

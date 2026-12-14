@@ -52,7 +52,6 @@ import codecs
 import os
 import stat
 from pathlib import Path
-from typing import Optional
 
 from .runtime import ToolRegistry
 from .tools import _tokens as _tokenize
@@ -259,7 +258,7 @@ def build_workspace_registry(
 
     @registry.tool(approval_required=write_approval_required)
     def write_file(path: str, content: str) -> str:
-        """Write a text file inside the workspace, creating parent directories (requires approval)."""
+        """Write a text file inside the workspace, creating parent directories (requires approval)."""  # noqa: E501
         if len(content) > max_write_chars:
             raise WorkspaceError(
                 f"content too large: {len(content)} chars, "
@@ -314,7 +313,7 @@ def build_workspace_registry(
 
     def _approximate_search(
         query: str, files: list[tuple[str, str]]
-    ) -> Optional[str]:
+    ) -> str | None:
         """Token-overlap fallback for a zero-hit exact search.
 
         Files are ranked by token coverage (how many of the query's
@@ -342,7 +341,7 @@ def build_workspace_registry(
             "(hint: shorter keyword queries often match better).",
             "Approximate matches by token overlap (best first):",
         ]
-        for coverage, _occ, display, text in ranked[:3]:
+        for _coverage, _occ, display, text in ranked[:3]:
             matched = query_tokens.intersection(_tokenize(text))
             lines.append(
                 f"{display} (matched {len(matched)} of "
@@ -362,7 +361,7 @@ def build_workspace_registry(
 
     @registry.tool(read_only=True)
     def search_files(query: str, path: str = ".") -> str:
-        """Search text files under a workspace directory (exact substring first; on zero hits, token-overlap approximate matches)."""
+        """Search text files under a workspace directory (exact substring first; on zero hits, token-overlap approximate matches)."""  # noqa: E501
         if not query:
             raise WorkspaceError("query must be a non-empty string")
         base = workspace.resolve(path)

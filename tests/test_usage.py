@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from handwritten_agent_runtime.harness import run_suite
 from handwritten_agent_runtime.models import ScriptedModel
-from handwritten_agent_runtime.runtime import Agent, Message, ToolRegistry, estimate_tokens
+from handwritten_agent_runtime.runtime import Agent, ToolRegistry, estimate_tokens
 
 LONG_USER_TEXT = "x" * 400  # ~100 estimated prompt tokens on its own
 

@@ -83,9 +83,10 @@ from __future__ import annotations
 
 import time
 import urllib.error
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Generator, Iterator, Optional
+from typing import Any
 
 from .checkpoint import (
     CHECKPOINT_VERSION,
@@ -133,7 +134,7 @@ class Usage:
     def total_tokens_est(self) -> int:
         return self.prompt_tokens_est + self.completion_tokens_est
 
-    def add(self, other: "Usage") -> None:
+    def add(self, other: Usage) -> None:
         """Count another run's model calls and tokens (not its wall
         clock, which overlaps this run's) into this usage."""
         self.model_calls += other.model_calls
@@ -150,7 +151,7 @@ class Usage:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Usage":
+    def from_dict(cls, data: dict[str, Any]) -> Usage:
         return cls(
             model_calls=int(data.get("model_calls", 0)),
             prompt_tokens_est=int(data.get("prompt_tokens_est", 0)),
@@ -167,7 +168,7 @@ RequiredPoints = Any  # Iterable[str] | Callable[[list[str]], Iterable[str]]
 
 @dataclass
 class RunResult:
-    answer: Optional[str]
+    answer: str | None
     stop_reason: str  # "final_answer" | "max_steps" | "model_error" |
     #                   "awaiting_approval" | "output_validation_failed" |
     #                   "budget_exceeded"
@@ -185,13 +186,13 @@ class RunResult:
     output: Any = None
     # The grounding report of the final check, when the run used
     # grounding="warn"/"retry"; None when grounding was off.
-    grounding_report: Optional[GroundingReport] = None
+    grounding_report: GroundingReport | None = None
     # The coverage report of the final check, when the run was given
     # required_points; None otherwise.
-    coverage_report: Optional[CoverageReport] = None
+    coverage_report: CoverageReport | None = None
     # Accumulated usage (estimated tokens, model calls, wall clock);
     # always set for runs driven by Agent, None for hand-built results.
-    usage: Optional[Usage] = None
+    usage: Usage | None = None
 
     @property
     def stopped_by_max_steps(self) -> bool:
@@ -264,13 +265,13 @@ class RunOptions:
       interrupted).
     """
 
-    output_schema: Optional[dict[str, Any]] = None
+    output_schema: dict[str, Any] | None = None
     grounding: str = "off"
-    grounding_config: Optional[GroundingConfig] = None
-    enum_bindings: Optional[dict[str, EnumExtractor]] = None
+    grounding_config: GroundingConfig | None = None
+    enum_bindings: dict[str, EnumExtractor] | None = None
     required_points: RequiredPoints = None
-    max_tokens_est: Optional[int] = None
-    max_duration_s: Optional[float] = None
+    max_tokens_est: int | None = None
+    max_duration_s: float | None = None
 
     def __post_init__(self) -> None:
         if self.grounding not in ("off", "warn", "retry"):
@@ -282,8 +283,8 @@ class RunOptions:
 
     @classmethod
     def merge(
-        cls, options: Optional["RunOptions"], overrides: dict[str, Any]
-    ) -> "RunOptions":
+        cls, options: RunOptions | None, overrides: dict[str, Any]
+    ) -> RunOptions:
         """``options`` (or the defaults) with ``overrides`` applied.
 
         An unknown keyword raises ``TypeError``, like any misspelled
@@ -303,8 +304,8 @@ class _RunState:
     started: float = field(default_factory=time.perf_counter)
     validation_failures: int = 0
     grounding_retried: bool = False
-    grounding_report: Optional[GroundingReport] = None
-    coverage_report: Optional[CoverageReport] = None
+    grounding_report: GroundingReport | None = None
+    coverage_report: CoverageReport | None = None
 
     def __post_init__(self) -> None:
         self.duration_base = self.usage.duration_ms
@@ -364,12 +365,12 @@ class Agent:
         registry: ToolRegistry,
         max_steps: int = 8,
         tool_timeout_s: float = 10.0,
-        approval_callback: Optional[ApprovalCallback] = None,
-        context_policy: Optional[ContextPolicy] = None,
+        approval_callback: ApprovalCallback | None = None,
+        context_policy: ContextPolicy | None = None,
         max_tool_result_chars: int = 4000,
         model_retries: int = 2,
         retry_backoff_s: float = 0.5,
-        checkpoint_path: Optional[str | Path] = None,
+        checkpoint_path: str | Path | None = None,
         output_validation_retries: int = 2,
         is_transient_error: Callable[[BaseException], bool] = is_transient_model_error,
         tool_concurrency: str = "read_only",
@@ -407,11 +408,11 @@ class Agent:
         self._executor.tool_timeout_s = value
 
     @property
-    def approval_callback(self) -> Optional[ApprovalCallback]:
+    def approval_callback(self) -> ApprovalCallback | None:
         return self._executor.approval_callback
 
     @approval_callback.setter
-    def approval_callback(self, value: Optional[ApprovalCallback]) -> None:
+    def approval_callback(self, value: ApprovalCallback | None) -> None:
         self._executor.approval_callback = value
 
     @property
@@ -427,9 +428,9 @@ class Agent:
     def run(
         self,
         user_text: str,
-        system_prompt: Optional[str] = None,
-        on_event: Optional[Callable[[RunEvent], None]] = None,
-        options: Optional[RunOptions] = None,
+        system_prompt: str | None = None,
+        on_event: Callable[[RunEvent], None] | None = None,
+        options: RunOptions | None = None,
         **overrides: Any,
     ) -> RunResult:
         """Run to completion. Built on top of :meth:`run_events`.
@@ -446,8 +447,8 @@ class Agent:
     def run_events(
         self,
         user_text: str,
-        system_prompt: Optional[str] = None,
-        options: Optional[RunOptions] = None,
+        system_prompt: str | None = None,
+        options: RunOptions | None = None,
         **overrides: Any,
     ) -> Iterator[RunEvent]:
         """Run the loop, yielding structured events as they happen."""
@@ -457,10 +458,10 @@ class Agent:
     def resume(
         self,
         checkpoint_path: str | Path,
-        approval_decisions: Optional[dict[str, bool]] = None,
+        approval_decisions: dict[str, bool] | None = None,
         extra_steps: int = 0,
-        on_event: Optional[Callable[[RunEvent], None]] = None,
-        options: Optional[RunOptions] = None,
+        on_event: Callable[[RunEvent], None] | None = None,
+        options: RunOptions | None = None,
         **overrides: Any,
     ) -> RunResult:
         """Continue a checkpointed run. Built on :meth:`resume_events`.
@@ -487,9 +488,9 @@ class Agent:
     def resume_events(
         self,
         checkpoint_path: str | Path,
-        approval_decisions: Optional[dict[str, bool]] = None,
+        approval_decisions: dict[str, bool] | None = None,
         extra_steps: int = 0,
-        options: Optional[RunOptions] = None,
+        options: RunOptions | None = None,
         **overrides: Any,
     ) -> Iterator[RunEvent]:
         """Continue a checkpointed run, yielding events.
@@ -517,7 +518,7 @@ class Agent:
     # -- the loop itself -----------------------------------------------------
 
     def _run_events(
-        self, user_text: str, system_prompt: Optional[str], opts: RunOptions
+        self, user_text: str, system_prompt: str | None, opts: RunOptions
     ) -> Iterator[RunEvent]:
         messages: list[Message] = []
         if system_prompt:
@@ -749,7 +750,7 @@ class Agent:
         run: _RunState,
         calls: list[ToolCall],
         step: int,
-        decisions: Optional[dict[str, bool]] = None,
+        decisions: dict[str, bool] | None = None,
     ) -> Iterator[RunEvent]:
         """Run one turn's tool calls, record their messages, and add any
         usage they report (a delegated sub-agent's model calls and
@@ -801,7 +802,7 @@ class Agent:
             )
         return out
 
-    def _budget_gate(self, run: _RunState, step: int) -> Optional[RunEvent]:
+    def _budget_gate(self, run: _RunState, step: int) -> RunEvent | None:
         """Stop before a model call once a token or time budget is spent.
 
         The first model call of the whole run always happens: with zero
@@ -968,15 +969,15 @@ class Agent:
 
     def _check_quality(
         self, run: _RunState, step: int, content: str
-    ) -> Generator[RunEvent, None, Optional[str]]:
+    ) -> Generator[RunEvent, None, str | None]:
         """Grounding + coverage check of a final answer.
 
         Records the reports; returns the feedback to send back when the
         run should retry, or None.
         """
         opts = run.opts
-        report: Optional[GroundingReport] = None
-        coverage: Optional[CoverageReport] = None
+        report: GroundingReport | None = None
+        coverage: CoverageReport | None = None
         try:
             if opts.grounding != "off":
                 report = check_grounding(
@@ -1100,15 +1101,15 @@ class Agent:
         *,
         step: int,
         steps: int,
-        detail: Optional[str],
+        detail: str | None,
         status: str = "ok",
-        answer: Optional[str] = None,
+        answer: str | None = None,
         output: Any = None,
-        validation_errors: Optional[list[str]] = None,
-        pending: Optional[list[ToolCall]] = None,
-        pending_step: Optional[int] = None,
-        stop_data: Optional[dict[str, Any]] = None,
-        duration_ms: Optional[float] = None,
+        validation_errors: list[str] | None = None,
+        pending: list[ToolCall] | None = None,
+        pending_step: int | None = None,
+        stop_data: dict[str, Any] | None = None,
+        duration_ms: float | None = None,
         checkpoint: bool = False,
     ) -> RunEvent:
         """End the run: record the stop, build the result, and (for
@@ -1185,9 +1186,9 @@ class Agent:
         messages: list[Message],
         trace: list[TraceEvent],
         steps_used: int,
-        pending_step: Optional[int],
+        pending_step: int | None,
         pending_calls: list[ToolCall],
-        usage: Optional[Usage] = None,
+        usage: Usage | None = None,
     ) -> None:
         """Serialize the full run state to ``self.checkpoint_path``.
 
@@ -1255,10 +1256,10 @@ class Agent:
 
 
 def _collect(
-    events: Iterator[RunEvent], on_event: Optional[Callable[[RunEvent], None]]
+    events: Iterator[RunEvent], on_event: Callable[[RunEvent], None] | None
 ) -> RunResult:
     """Drain an event stream and return the result of ``run_stopped``."""
-    result: Optional[RunResult] = None
+    result: RunResult | None = None
     for event in events:
         if on_event is not None:
             on_event(event)

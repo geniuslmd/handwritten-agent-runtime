@@ -29,7 +29,8 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Any, Callable, Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 # An enum binding extractor: given the run's tool-result texts, return
 # the values a field is allowed to take in this run.

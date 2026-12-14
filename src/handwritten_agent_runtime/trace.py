@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .runtime import RunResult
@@ -23,7 +23,7 @@ class TraceEvent:
     data: dict[str, Any] = field(default_factory=dict)
     step: int = 0
     name: str = ""
-    duration_ms: Optional[float] = None
+    duration_ms: float | None = None
     status: str = "ok"  # ok | error
 
     def __str__(self) -> str:
@@ -41,7 +41,7 @@ class TraceEvent:
         }
 
     @classmethod
-    def from_span(cls, span: dict[str, Any]) -> "TraceEvent":
+    def from_span(cls, span: dict[str, Any]) -> TraceEvent:
         """Inverse of :meth:`to_span` (used when loading a checkpoint)."""
         return cls(
             kind=span["kind"],
@@ -76,8 +76,8 @@ class RunEvent:
     name: str = ""
     detail: str = ""
     data: dict[str, Any] = field(default_factory=dict)
-    duration_ms: Optional[float] = None
-    result: Optional["RunResult"] = None
+    duration_ms: float | None = None
+    result: RunResult | None = None
 
 
 def format_trace(trace: list[TraceEvent]) -> str:

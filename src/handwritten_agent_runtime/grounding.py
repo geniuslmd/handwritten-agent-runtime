@@ -75,8 +75,9 @@ as harness graders (``grounding_rate`` and ``coverage_rate`` in
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Optional, Union
+from typing import Any
 
 _NUMBER = r"\d[\d,]*(?:\.\d+)?"
 _NUMBER_RE = re.compile(_NUMBER)
@@ -102,8 +103,8 @@ class QuantityKind:
     name: str
     claim_after: str = ""
     claim_before: str = ""
-    corpus_after: Optional[str] = None
-    corpus_before: Optional[str] = None
+    corpus_after: str | None = None
+    corpus_before: str | None = None
     key_words: tuple[str, ...] = ()
     family: str = ""
 
@@ -125,13 +126,13 @@ class QuantityKind:
             )
         return patterns
 
-    def corpus_after_re(self) -> Optional[re.Pattern[str]]:
+    def corpus_after_re(self) -> re.Pattern[str] | None:
         units = self.corpus_after if self.corpus_after is not None else self.claim_after
         if not units:
             return None
         return re.compile(rf"\s*(?:{units})(?![A-Za-z])", re.IGNORECASE)
 
-    def corpus_before_re(self) -> Optional[re.Pattern[str]]:
+    def corpus_before_re(self) -> re.Pattern[str] | None:
         units = (
             self.corpus_before if self.corpus_before is not None else self.claim_before
         )
@@ -163,7 +164,7 @@ class NameKind:
     name: str
     extract: Callable[[str], list[str]]
     verify: NameVerifier = verify_verbatim
-    covers: Optional[Callable[[str, list[str]], bool]] = None
+    covers: Callable[[str, list[str]], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,7 @@ class Vocabulary:
         name: str,
         quantities: Iterable[QuantityKind] = (),
         names: Iterable[NameKind] = (),
-    ) -> "Vocabulary":
+    ) -> Vocabulary:
         """This vocabulary plus more kinds, under a new name."""
         return Vocabulary(
             name=name,
@@ -292,7 +293,7 @@ class GroundingConfig:
     """
 
     vocabulary: Vocabulary = GENERIC
-    kinds: Optional[frozenset[str]] = None
+    kinds: frozenset[str] | None = None
     aliases: dict[str, str] = field(default_factory=dict)
 
     def enabled(self, kind: str) -> bool:
@@ -319,7 +320,7 @@ def _parse_number(raw: str) -> float:
 
 
 def extract_claims(
-    text: str, config: Optional[GroundingConfig] = None
+    text: str, config: GroundingConfig | None = None
 ) -> list[Claim]:
     """Extract the verifiable claims from an answer text."""
     config = config or GroundingConfig()
@@ -401,7 +402,7 @@ class Evidence:
     echoed: set[float] = field(default_factory=set)
 
 
-EvidenceLike = Union[str, Evidence]
+EvidenceLike = str | Evidence
 
 
 @dataclass
@@ -516,9 +517,9 @@ class _Books:
 
 
 def check_grounding(
-    answer: Optional[str],
+    answer: str | None,
     corpus_texts: Iterable[EvidenceLike],
-    config: Optional[GroundingConfig] = None,
+    config: GroundingConfig | None = None,
     given: Iterable[str] = (),
 ) -> GroundingReport:
     """Check every claim in ``answer`` against the tool-result corpus.
@@ -589,7 +590,7 @@ class CoverageReport:
 
 
 def check_coverage(
-    answer: Optional[str],
+    answer: str | None,
     required_points: Iterable[str],
     vocabulary: Vocabulary = GENERIC,
 ) -> CoverageReport:
@@ -644,15 +645,15 @@ def required_names(
 class AnswerQualityReport:
     """Grounding (precision) and coverage (recall) in one report."""
 
-    grounding: Optional[GroundingReport] = None
-    coverage: Optional[CoverageReport] = None
+    grounding: GroundingReport | None = None
+    coverage: CoverageReport | None = None
 
     @property
-    def grounding_rate(self) -> Optional[float]:
+    def grounding_rate(self) -> float | None:
         return None if self.grounding is None else self.grounding.rate
 
     @property
-    def coverage_rate(self) -> Optional[float]:
+    def coverage_rate(self) -> float | None:
         return None if self.coverage is None else self.coverage.rate
 
     def to_dict(self) -> dict[str, Any]:
@@ -676,8 +677,8 @@ class AnswerQualityReport:
 
 
 def combined_quality(
-    grounding: Optional[GroundingReport],
-    coverage: Optional[CoverageReport],
+    grounding: GroundingReport | None,
+    coverage: CoverageReport | None,
 ) -> dict[str, Any]:
     """The combined {grounding_rate, coverage_rate, missing, ...} dict."""
     return AnswerQualityReport(

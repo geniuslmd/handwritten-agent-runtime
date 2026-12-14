@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 # --------------------------------------------------------------------------
 # Messages
@@ -34,7 +34,7 @@ class Message:
     role: str
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
-    tool_call_id: Optional[str] = None
+    tool_call_id: str | None = None
     is_error: bool = False
 
     def __post_init__(self) -> None:
@@ -55,7 +55,7 @@ class Message:
         return d
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Message":
+    def from_dict(cls, data: dict[str, Any]) -> Message:
         """Inverse of :meth:`to_dict` (used when loading a checkpoint)."""
         calls = [
             ToolCall(

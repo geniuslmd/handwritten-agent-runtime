@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, get_type_hints
+from typing import Any, get_type_hints
 
 # --------------------------------------------------------------------------
 # Tools
@@ -61,7 +62,7 @@ def _type_matches(value: Any, expected: Any) -> bool:
     return True  # a type name outside JSON Schema's core set: not checked
 
 
-def _keyword_names(func: Callable[..., Any]) -> Optional[frozenset[str]]:
+def _keyword_names(func: Callable[..., Any]) -> frozenset[str] | None:
     """Names ``func`` accepts as keywords, or None if it accepts any."""
     try:
         params = inspect.signature(func).parameters.values()
@@ -144,8 +145,8 @@ class Tool:
     func: Callable[..., Any]
     approval_required: bool = False
     read_only: bool = False
-    timeout_s: Optional[float] = None
-    _keyword_names: Optional[frozenset[str]] = field(
+    timeout_s: float | None = None
+    _keyword_names: frozenset[str] | None = field(
         default=None, init=False, repr=False, compare=False
     )
 
@@ -164,7 +165,7 @@ class Tool:
             "approval_required": self.approval_required,
         }
 
-    def validate(self, arguments: dict[str, Any]) -> Optional[str]:
+    def validate(self, arguments: Any) -> str | None:
         """Return an error string, or None if the arguments are acceptable.
 
         Enforces ``required``, each property's ``type`` (unions
@@ -218,11 +219,11 @@ class ToolRegistry:
 
     def tool(
         self,
-        func: Optional[Callable[..., Any]] = None,
+        func: Callable[..., Any] | None = None,
         *,
         approval_required: bool = False,
         read_only: bool = False,
-        timeout_s: Optional[float] = None,
+        timeout_s: float | None = None,
     ) -> Callable[..., Any]:
         """Register a function as a tool.
 
@@ -291,7 +292,7 @@ class ToolRegistry:
         self._tools[tool.name] = tool
         return tool
 
-    def get(self, name: str) -> Optional[Tool]:
+    def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
     def names(self) -> list[str]:

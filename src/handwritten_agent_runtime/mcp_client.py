@@ -51,7 +51,8 @@ import re
 import subprocess
 import threading
 import time
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 
 from .runtime import Tool, ToolRegistry
 
@@ -93,12 +94,12 @@ class McpStdioClient:
         self.client_version = client_version
         self.request_timeout_s = request_timeout_s
         self.max_message_chars = max_message_chars
-        self._proc: Optional[subprocess.Popen] = None
+        self._proc: subprocess.Popen | None = None
         self._next_id = 0
         self._lock = threading.Lock()
-        self._inbox: "queue.Queue[str | _ReaderStopped]" = queue.Queue()
-        self._reader: Optional[threading.Thread] = None
-        self._broken_reason: Optional[str] = None
+        self._inbox: queue.Queue[str | _ReaderStopped] = queue.Queue()
+        self._reader: threading.Thread | None = None
+        self._broken_reason: str | None = None
         # serverInfo from the initialize handshake ({} until started)
         self.server_info: dict[str, Any] = {}
 
@@ -200,7 +201,7 @@ class McpStdioClient:
                     pass
             self._proc = None
 
-    def __enter__(self) -> "McpStdioClient":
+    def __enter__(self) -> McpStdioClient:
         self.start()
         return self
 
@@ -374,7 +375,7 @@ def default_prefix(client: McpStdioClient) -> str:
 def register_mcp_tools(
     registry: ToolRegistry,
     client: McpStdioClient,
-    prefix: Optional[str] = None,
+    prefix: str | None = None,
     *,
     approval_required: bool = True,
     trusted_tools: Iterable[str] = (),

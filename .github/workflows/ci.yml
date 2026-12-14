@@ -25,6 +25,10 @@ jobs:
         run: pip install ".[dev]"
       - name: Check the tests will use the installed package
         run: python -c "import handwritten_agent_runtime as p; assert 'site-packages' in p.__file__, p.__file__; print(p.__file__)"
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Type check (mypy, src/)
+        run: mypy
       - name: Run tests
         run: pytest -q
       # The eval gate, offline: replay the scripted cassettes (hand-written

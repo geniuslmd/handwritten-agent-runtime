@@ -160,7 +160,8 @@ def test_write_to_a_directory_is_refused(jail):
 def test_write_denied_without_approval_callback(jail):
     registry = build_workspace_registry(jail)
     script = [
-        {"tool_calls": [{"name": "write_file", "arguments": {"path": "out.txt", "content": "data"}}]},
+        {"tool_calls": [{"name": "write_file",
+                         "arguments": {"path": "out.txt", "content": "data"}}]},
         "could not write",
     ]
     result = Agent(model=ScriptedModel(script), registry=registry).run("write it")
@@ -173,7 +174,8 @@ def test_write_denied_without_approval_callback(jail):
 def test_write_allowed_with_approval_callback(jail):
     registry = build_workspace_registry(jail)
     script = [
-        {"tool_calls": [{"name": "write_file", "arguments": {"path": "out.txt", "content": "data"}}]},
+        {"tool_calls": [{"name": "write_file",
+                         "arguments": {"path": "out.txt", "content": "data"}}]},
         "written",
     ]
     agent = Agent(

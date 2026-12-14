@@ -15,7 +15,8 @@ import concurrent.futures
 import json
 import threading
 import time
-from typing import Any, Callable, Iterator, Optional
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from .messages import Message, ToolCall
 from .registry import Tool, ToolRegistry
@@ -38,7 +39,7 @@ class _ToolWorker:
         self.arguments = arguments
         self.done = threading.Event()
         self.value: Any = None
-        self.error: Optional[BaseException] = None
+        self.error: BaseException | None = None
 
     def run(self) -> None:
         try:
@@ -116,7 +117,7 @@ class ToolExecutor:
         registry: ToolRegistry,
         *,
         tool_timeout_s: float,
-        approval_callback: Optional[ApprovalCallback],
+        approval_callback: ApprovalCallback | None,
         max_tool_result_chars: int,
         tool_concurrency: str = "read_only",
     ) -> None:
@@ -142,8 +143,8 @@ class ToolExecutor:
         calls: list[ToolCall],
         step: int,
         trace: list[TraceEvent],
-        decisions: Optional[dict[str, bool]] = None,
-    ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
+        decisions: dict[str, bool] | None = None,
+    ) -> Iterator[tuple[RunEvent, Message | None]]:
         """Execute one turn's tool calls.
 
         Concurrency follows ``tool_concurrency``: with "read_only" (the
@@ -252,8 +253,8 @@ class ToolExecutor:
         step: int,
         trace: list[TraceEvent],
         outcomes: dict[int, Message],
-        decisions: Optional[dict[str, bool]] = None,
-    ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
+        decisions: dict[str, bool] | None = None,
+    ) -> Iterator[tuple[RunEvent, Message | None]]:
         yield (
             RunEvent(
                 "approval_requested",
@@ -264,7 +265,7 @@ class ToolExecutor:
             ),
             None,
         )
-        approved: Optional[bool] = None
+        approved: bool | None = None
         if decisions is not None and call.id in decisions:
             approved = bool(decisions[call.id])
         if approved is None and self.approval_callback is not None:
@@ -393,9 +394,11 @@ class ToolExecutor:
             # Any BaseException, SystemExit and KeyboardInterrupt
             # included: it was raised by the tool on its own thread and
             # is the tool's failure, not a request to stop the host.
-            exc = worker.error
-            self._record_usage(step, call.id, getattr(exc, "usage", None))
-            return fail(f"error: tool {call.name} raised {type(exc).__name__}: {exc}")
+            raised = worker.error
+            self._record_usage(step, call.id, getattr(raised, "usage", None))
+            return fail(
+                f"error: tool {call.name} raised {type(raised).__name__}: {raised}"
+            )
 
         try:
             content, extra_span_data = _render_result(worker.value)

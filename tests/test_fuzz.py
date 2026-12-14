@@ -58,7 +58,7 @@ def test_calculator_fuzz_never_crashes_outside_error_channels():
             result = calculator(expression)
         except CLEAN_ERRORS:
             continue
-        except Exception as exc:  # noqa: BLE001 — the fuzz invariant itself
+        except Exception as exc:
             pytest.fail(
                 f"calculator({expression!r}) raised undocumented "
                 f"{type(exc).__name__}: {exc}"

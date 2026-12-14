@@ -8,7 +8,6 @@ import pytest
 
 from handwritten_agent_runtime.tools import calculator, kb_search, unit_convert
 
-
 # calculator: happy paths ---------------------------------------------------
 
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from .runtime import (
     Agent,
@@ -77,7 +77,7 @@ def extract_json(text: str) -> Any:
     return None
 
 
-def _parse_plan(content: str) -> Optional[list[str]]:
+def _parse_plan(content: str) -> list[str] | None:
     """Parse a planning response into a list of step strings, or None."""
     data = extract_json(content)
     steps: Any = None
@@ -100,13 +100,13 @@ def _parse_plan(content: str) -> Optional[list[str]]:
 class StepOutcome:
     step: str
     status: str  # "ok" | "failed"
-    result: Optional[str]
+    result: str | None
     stop_reason: str  # the sub-run's stop reason
 
 
 @dataclass
 class PlanExecuteResult:
-    answer: Optional[str]
+    answer: str | None
     stop_reason: str  # "final_answer" | "step_failed" | "model_error"
     plan: list[str]  # the initial plan, as produced by the planner
     steps: list[StepOutcome]
@@ -159,9 +159,9 @@ class PlanExecutor:
         registry: ToolRegistry,
         step_max_steps: int = 6,
         tool_timeout_s: float = 10.0,
-        approval_callback: Optional[ApprovalCallback] = None,
-        context_policy: Optional[ContextPolicy] = None,
-        system_prompt: Optional[str] = None,
+        approval_callback: ApprovalCallback | None = None,
+        context_policy: ContextPolicy | None = None,
+        system_prompt: str | None = None,
     ) -> None:
         self.model = model
         self.registry = registry
@@ -175,7 +175,7 @@ class PlanExecutor:
         trace: list[TraceEvent] = []
         span_no = 0
 
-        def span(kind: str, detail: str, data: Optional[dict] = None,
+        def span(kind: str, detail: str, data: dict | None = None,
                  status: str = "ok", name: str = "") -> None:
             nonlocal span_no
             span_no += 1
@@ -251,7 +251,7 @@ class PlanExecutor:
 
         results_text = "\n".join(
             f"- {o.step} -> "
-            + (o.result if o.status == "ok" else f"FAILED ({o.stop_reason})")
+            + (str(o.result) if o.status == "ok" else f"FAILED ({o.stop_reason})")
             for o in outcomes
         ) or "(no steps executed)"
         try:
@@ -333,7 +333,7 @@ class PlanExecutor:
     ) -> StepOutcome:
         so_far = "\n".join(
             f"- {o.step} -> "
-            + (o.result if o.status == "ok" else f"FAILED ({o.stop_reason})")
+            + (str(o.result) if o.status == "ok" else f"FAILED ({o.stop_reason})")
             for o in prior
         ) or "(nothing yet)"
         agent = Agent(
@@ -387,8 +387,8 @@ class Evaluation:
 
 @dataclass
 class EvaluatorResult:
-    answer: Optional[str]
-    score: Optional[float]
+    answer: str | None
+    score: float | None
     stop_reason: str  # "accepted" | "max_iterations" | "model_error"
     iterations: int
     evaluations: list[Evaluation] = field(default_factory=list)
@@ -424,7 +424,7 @@ class EvaluatorOptimizer:
     def __init__(
         self,
         model: Model,
-        evaluator_model: Optional[Model] = None,
+        evaluator_model: Model | None = None,
         threshold: float = 0.8,
         max_iterations: int = 3,
     ) -> None:
@@ -438,10 +438,10 @@ class EvaluatorOptimizer:
     def run(self, task: str) -> EvaluatorResult:
         trace: list[TraceEvent] = []
         evaluations: list[Evaluation] = []
-        best_answer: Optional[str] = None
-        best_score: Optional[float] = None
-        previous: Optional[str] = None
-        feedback: Optional[str] = None
+        best_answer: str | None = None
+        best_score: float | None = None
+        previous: str | None = None
+        feedback: str | None = None
 
         for iteration in range(1, self.max_iterations + 1):
             if previous is None or feedback is None:
@@ -599,7 +599,7 @@ class DelegationError(RuntimeError):
     what the failed child spent.
     """
 
-    def __init__(self, message: str, usage: Optional[dict] = None) -> None:
+    def __init__(self, message: str, usage: dict | None = None) -> None:
         super().__init__(message)
         self.usage = usage
 
@@ -613,8 +613,8 @@ def make_delegate_tool(
     tool_timeout_s: float = 10.0,
     timeout_s: float = 300.0,
     name: str = "delegate_task",
-    system_prompt: Optional[str] = None,
-    recorder: Optional[list] = None,
+    system_prompt: str | None = None,
+    recorder: list | None = None,
 ) -> Tool:
     """Build a tool that delegates a subtask to an isolated child run.
 
@@ -654,12 +654,13 @@ def make_delegate_tool(
     if not timeout_s > 0:
         raise ValueError("timeout_s must be > 0")
     subset = ToolRegistry()
+    delegated: list[Tool] = []
     for tool_name in allowed_tools:
         tool = registry.get(tool_name)
         if tool is None:
             raise ValueError(f"cannot delegate unknown tool: {tool_name!r}")
-        subset.register_tool(tool)
-    all_read_only = all(subset.get(n).read_only for n in subset.names())
+        delegated.append(subset.register_tool(tool))
+    all_read_only = all(t.read_only for t in delegated)
 
     def delegate_task(task: str) -> dict:
         """Delegate a self-contained subtask to a sub-agent and return its final answer."""

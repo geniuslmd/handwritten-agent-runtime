@@ -163,8 +163,10 @@ def test_approval_events_are_streamed():
 def test_context_trim_triggers_and_is_traced():
     script = [
         {"tool_calls": [{"name": "kb_search", "arguments": {"query": "agent loop model tool"}}]},
-        {"tool_calls": [{"name": "kb_search", "arguments": {"query": "tokyo rail travel yamanote"}}]},
-        {"tool_calls": [{"name": "kb_search", "arguments": {"query": "embeddings similarity vectors rag"}}]},
+        {"tool_calls": [{"name": "kb_search",
+                         "arguments": {"query": "tokyo rail travel yamanote"}}]},
+        {"tool_calls": [{"name": "kb_search",
+                         "arguments": {"query": "embeddings similarity vectors rag"}}]},
         "summary",
     ]
     policy = TokenBudgetContextPolicy(max_estimated_tokens=60)

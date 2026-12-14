@@ -33,7 +33,7 @@ Usage::
 from __future__ import annotations
 
 import re
-from typing import Mapping, Optional
+from collections.abc import Mapping
 
 from .grounding import GENERIC, GroundingConfig, NameKind, Vocabulary
 
@@ -58,7 +58,7 @@ _EN_LEADING_STOP = {
 }
 
 
-def _clean_line_name(raw: str) -> Optional[str]:
+def _clean_line_name(raw: str) -> str | None:
     name = raw.lstrip(_LINE_LEADING_JUNK)
     if len(name) < 2 or name in _LINE_STOPLIST:
         return None
@@ -133,7 +133,7 @@ RAIL = GENERIC.extended(
 
 
 def rail_config(
-    aliases: Optional[Mapping[str, str]] = None, vocabulary: Vocabulary = RAIL
+    aliases: Mapping[str, str] | None = None, vocabulary: Vocabulary = RAIL
 ) -> GroundingConfig:
     """A :class:`GroundingConfig` for :data:`RAIL` with English aliases."""
     return GroundingConfig(vocabulary=vocabulary, aliases=dict(aliases or {}))

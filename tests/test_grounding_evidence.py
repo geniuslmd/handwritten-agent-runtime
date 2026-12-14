@@ -12,7 +12,12 @@ is reported as *unverified*, not grounded.
 
 from __future__ import annotations
 
-from handwritten_agent_runtime.grounding import Evidence, check_grounding, tool_corpus, tool_evidence
+from handwritten_agent_runtime.grounding import (
+    Evidence,
+    check_grounding,
+    tool_corpus,
+    tool_evidence,
+)
 from handwritten_agent_runtime.models import ScriptedModel
 from handwritten_agent_runtime.runtime import Agent, Message, ToolCall, ToolRegistry
 from handwritten_agent_runtime.tools import build_registry

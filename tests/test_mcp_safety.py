@@ -54,7 +54,7 @@ def test_registry_refuses_duplicate_tool_names():
     with pytest.raises(ValueError, match="already registered"):
 
         @registry.tool
-        def echo(text: str) -> str:  # noqa: F811 - the collision is the test
+        def echo(text: str) -> str:
             """Echo again."""
             return text
 

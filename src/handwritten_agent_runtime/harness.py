@@ -114,10 +114,11 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 from .grounding import (
     GENERIC,
@@ -165,7 +166,7 @@ def _tool_calls_of(result: RunResult) -> list:
     ]
 
 
-def _numbers_close(a: Any, b: Any) -> Optional[bool]:
+def _numbers_close(a: Any, b: Any) -> bool | None:
     """Float-tolerant comparison when both sides are numeric."""
     if isinstance(a, bool) or isinstance(b, bool):
         return None
@@ -200,7 +201,7 @@ def arg_matches(actual: Any, expected: Any) -> bool:
     if isinstance(expected, list):
         if not isinstance(actual, list) or len(actual) != len(expected):
             return False
-        return all(arg_matches(a, e) for a, e in zip(actual, expected))
+        return all(arg_matches(a, e) for a, e in zip(actual, expected, strict=True))
     close = _numbers_close(actual, expected)
     if close is not None:
         return close
@@ -246,7 +247,7 @@ def _grade_answer_regex(spec: dict, result: RunResult) -> GradeResult:
 _ANSWER_NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
-def _extract_answer_numbers(text: Optional[str]) -> list[float]:
+def _extract_answer_numbers(text: str | None) -> list[float]:
     return [
         float(m.group(0).replace(",", ""))
         for m in _ANSWER_NUMBER_RE.finditer(text or "")
@@ -481,7 +482,7 @@ def grade_run(task: dict, result: RunResult) -> list[GradeResult]:
 class RunRecord:
     task_id: str
     run_no: int
-    passed: Optional[bool]  # None when the run is an infra failure
+    passed: bool | None  # None when the run is an infra failure
     infra_error: bool
     stop_reason: str
     steps: int
@@ -489,11 +490,11 @@ class RunRecord:
     note: str = ""
     # Mean grounding rate of this run when a grounding_rate grader was
     # present; None otherwise.
-    grounding_rate: Optional[float] = None
+    grounding_rate: float | None = None
     # Estimated total tokens of the run (runtime usage accounting).
     tokens_est: int = 0
     # The final answer (truncated), so failures can be audited later.
-    answer: Optional[str] = None
+    answer: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -530,13 +531,13 @@ class TaskResult:
         return sum(1 for r in self.runs if r.infra_error)
 
     @property
-    def pass_rate(self) -> Optional[float]:
+    def pass_rate(self) -> float | None:
         if self.graded_runs == 0:
             return None
         return self.passed_runs / self.graded_runs
 
     @property
-    def grounding_rate(self) -> Optional[float]:
+    def grounding_rate(self) -> float | None:
         """Mean per-run grounding rate; None when unmeasured."""
         rates = [
             r.grounding_rate for r in self.runs if r.grounding_rate is not None
@@ -546,7 +547,7 @@ class TaskResult:
         return sum(rates) / len(rates)
 
     @property
-    def avg_tokens_est(self) -> Optional[float]:
+    def avg_tokens_est(self) -> float | None:
         """Mean estimated tokens over graded (non-infra) runs."""
         values = [r.tokens_est for r in self.runs if not r.infra_error]
         if not values:
@@ -635,8 +636,8 @@ def run_suite(
     runs: int = 1,
     *,
     model_label: str = "",
-    system_prompt: Optional[str] = None,
-    agent_kwargs: Optional[dict[str, Any]] = None,
+    system_prompt: str | None = None,
+    agent_kwargs: dict[str, Any] | None = None,
 ) -> SuiteResult:
     """Run every task ``runs`` times and grade every run.
 
@@ -648,7 +649,7 @@ def run_suite(
         model_label=model_label,
         runs_per_task=runs,
         tasks=[],
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=datetime.now(UTC).isoformat(),
     )
     for task in tasks:
         task_result = TaskResult(
@@ -732,7 +733,7 @@ def run_suite(
 BASELINE_FORMAT = "handwritten-agent-eval-baseline/1"
 
 
-def task_fingerprint(task: dict, system_prompt: Optional[str] = None) -> str:
+def task_fingerprint(task: dict, system_prompt: str | None = None) -> str:
     """SHA-256 of everything that defines a task: prompt, tools, step
     budget, graders and the system prompt it runs with.
 
@@ -811,7 +812,7 @@ def fisher_drop_p_value(
     return p / denominator
 
 
-def min_detectable_drop(runs: int, alpha: float) -> Optional[int]:
+def min_detectable_drop(runs: int, alpha: float) -> int | None:
     """Fewest passes (out of ``runs``) that a perfect ``runs/runs``
     baseline must fall to before the drop is significant at ``alpha``;
     None when no drop at this run count can be."""
@@ -922,7 +923,7 @@ def compare_suites(
     }
 
 
-def gate_problems(suite: "SuiteResult", max_infra_rate: float) -> list[str]:
+def gate_problems(suite: SuiteResult, max_infra_rate: float) -> list[str]:
     """Reasons this run cannot serve as evidence (empty when it can)."""
     problems: list[str] = []
     if suite.graded_runs == 0:
@@ -944,16 +945,16 @@ def gate_problems(suite: "SuiteResult", max_infra_rate: float) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _rate_text(rate: Optional[float]) -> str:
+def _rate_text(rate: float | None) -> str:
     return "—" if rate is None else f"{rate:.0%}"
 
 
 def render_report(
     suite: SuiteResult,
-    comparison: Optional[dict[str, list[dict[str, Any]]]] = None,
-    baseline_note: Optional[str] = None,
+    comparison: dict[str, list[dict[str, Any]]] | None = None,
+    baseline_note: str | None = None,
     alpha: float = 0.05,
-    gate_notes: Optional[list[str]] = None,
+    gate_notes: list[str] | None = None,
     deterministic: bool = False,
 ) -> str:
     detectable = min_detectable_drop(suite.runs_per_task, alpha)
@@ -1082,7 +1083,7 @@ def render_report(
 # ---------------------------------------------------------------------------
 
 
-def validate_tasks(tasks: list[dict]) -> list[str]:
+def validate_tasks(tasks: list[Any]) -> list[str]:
     """Problems that make a tasks file unusable (empty when it is fine).
 
     Every task needs a unique non-empty string ``id``, a string
@@ -1118,7 +1119,7 @@ def validate_tasks(tasks: list[dict]) -> list[str]:
     return problems
 
 
-def load_tasks(path: str | Path) -> tuple[list[dict], Optional[str]]:
+def load_tasks(path: str | Path) -> tuple[list[dict], str | None]:
     """Load a tasks file; returns (tasks, shared system prompt)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if isinstance(data, list):
@@ -1145,8 +1146,8 @@ def _cassette_source(directory: Path) -> str:
 
 
 def main(
-    argv: Optional[list[str]] = None,
-    model_factory: Optional[Callable[[dict], Any]] = None,
+    argv: list[str] | None = None,
+    model_factory: Callable[[dict], Any] | None = None,
 ) -> int:
     """CLI entry point. ``model_factory`` overrides the Ollama model
     (used by tests); exit codes are described in the module docstring."""

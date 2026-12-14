@@ -21,8 +21,9 @@ from __future__ import annotations
 import ast
 import math
 import re
+from collections.abc import Callable
 from fractions import Fraction
-from typing import Any, Callable, Union
+from typing import Any
 
 from .runtime import ToolRegistry
 
@@ -30,7 +31,7 @@ from .runtime import ToolRegistry
 # calculator — safe AST evaluator
 # --------------------------------------------------------------------------
 
-Number = Union[int, float]
+Number = int | float
 
 
 def _true_divide(a: Number, b: Number) -> Number:
@@ -210,7 +211,7 @@ def _render(value: Number) -> str:
 
 
 def calculator(expression: str) -> str:
-    """Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e)."""
+    """Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e)."""  # noqa: E501
     glued = _glued_literal(expression)
     if glued is not None:
         raise ValueError(
@@ -277,7 +278,7 @@ def _from_celsius(value: float, unit: str) -> float:
 
 
 def unit_convert(value: float, from_unit: str, to_unit: str) -> str:
-    """Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K)."""
+    """Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K)."""  # noqa: E501
     if from_unit in _TEMPERATURE_UNITS or to_unit in _TEMPERATURE_UNITS:
         if from_unit not in _TEMPERATURE_UNITS or to_unit not in _TEMPERATURE_UNITS:
             raise ValueError(
@@ -417,7 +418,7 @@ def _tokens(text: str) -> list[str]:
 
 
 def kb_search(query: str, top_k: int = 3) -> str:
-    """Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap."""
+    """Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap."""  # noqa: E501
     query_tokens = set(_tokens(query))
     if not query_tokens:
         raise ValueError("query contains no searchable tokens")

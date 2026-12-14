@@ -61,7 +61,9 @@ def _overlapping(log: list[tuple[str, str]]) -> set[str]:
 
 def test_writes_never_overlap_by_default():
     log: list[tuple[str, str]] = []
-    agent = Agent(model=ScriptedModel(_turn(("write", "w1"), ("write", "w2"))), registry=_registry(log))
+    agent = Agent(
+        model=ScriptedModel(_turn(("write", "w1"), ("write", "w2"))), registry=_registry(log)
+    )
     result = agent.run("go")
     assert _overlapping(log) == set()
     assert [m.content for m in result.messages if m.role == "tool"] == ["w1", "w2"]

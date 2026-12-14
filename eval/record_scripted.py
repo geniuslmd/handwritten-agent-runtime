@@ -57,7 +57,11 @@ def record() -> int:
         return recorder
 
     suite = run_suite(tasks, factory, runs=1, system_prompt=system_prompt)
-    failing = [t.task_id for t in suite.tasks if t.passed_runs != t.graded_runs or not t.graded_runs]
+    failing = [
+        t.task_id
+        for t in suite.tasks
+        if not t.graded_runs or t.passed_runs != t.graded_runs
+    ]
     if failing:
         print(f"scripted runs do not pass their graders: {failing}", file=sys.stderr)
         return 1
