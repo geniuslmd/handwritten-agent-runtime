@@ -27,3 +27,15 @@ jobs:
         run: python -c "import handwritten_agent_runtime as p; assert 'site-packages' in p.__file__, p.__file__; print(p.__file__)"
       - name: Run tests
         run: pytest -q
+      # The eval gate, offline: replay the scripted cassettes (hand-written
+      # responses recorded through the real runtime by
+      # eval/record_scripted.py; not live model output) against the
+      # committed baseline. Exit 1 = regression, 2 = invalid comparison
+      # (edited/deleted task, request drift breaking strict replay, ...).
+      - name: Eval gate (scripted replay)
+        run: >
+          handwritten-agent-eval
+          --replay eval/scripted/cassettes --runs 1
+          --baseline-file eval/scripted/baseline.json
+          --results "$RUNNER_TEMP/eval-results.json"
+          --report "$RUNNER_TEMP/eval-report.md"

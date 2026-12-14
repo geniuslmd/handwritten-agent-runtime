@@ -6,3 +6,4 @@ __pycache__/
 examples/fixture_workspace/
 eval/last_run_summary.json
 build/
+eval/scripted/.last-run/

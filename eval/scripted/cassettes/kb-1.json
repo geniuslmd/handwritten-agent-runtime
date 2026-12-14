@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "meta": {
+    "source": "scripted",
+    "note": "Responses are hand-written (eval/scripted/scripts.json), not model output. Recorded by eval/record_scripted.py."
+  },
+  "records": [
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "Search the knowledge base: why do agents need stop conditions? Use the kb_search tool."
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "kb_search",
+            "description": "Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "top_k": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-1-0",
+            "name": "kb_search",
+            "arguments": {
+              "query": "agents stop conditions"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "Search the knowledge base: why do agents need stop conditions? Use the kb_search tool."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-1-0",
+                "name": "kb_search",
+                "arguments": {
+                  "query": "agents stop conditions"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "[stop-conditions] Why agents need stop conditions (score 5): A model that keeps requesting tools forever will happily burn an entire budget doing it. A runtime therefore needs explicit stop conditions: a final answer, a m...",
+            "tool_call_id": "call-1-0"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "kb_search",
+            "description": "Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "top_k": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "A model that keeps requesting tools would burn its entire budget, so a runtime needs explicit stop conditions: a final answer, a maximum number of steps, or a cost or time ceiling. Hitting a limit should be a normal, reportable outcome of the run.",
+        "tool_calls": []
+      }
+    }
+  ]
+}

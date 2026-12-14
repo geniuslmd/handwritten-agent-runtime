@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "meta": {
+    "source": "scripted",
+    "note": "Responses are hand-written (eval/scripted/scripts.json), not model output. Recorded by eval/record_scripted.py."
+  },
+  "records": [
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "What is 100 degrees Fahrenheit in Celsius? Use the unit_convert tool."
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-1-0",
+            "name": "unit_convert",
+            "arguments": {
+              "value": 100,
+              "from_unit": "F",
+              "to_unit": "C"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "What is 100 degrees Fahrenheit in Celsius? Use the unit_convert tool."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-1-0",
+                "name": "unit_convert",
+                "arguments": {
+                  "value": 100,
+                  "from_unit": "F",
+                  "to_unit": "C"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "100 F = 37.7778 C",
+            "tool_call_id": "call-1-0"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "100 degrees Fahrenheit is about 37.78 degrees Celsius.",
+        "tool_calls": []
+      }
+    }
+  ]
+}

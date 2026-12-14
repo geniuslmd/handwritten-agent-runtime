@@ -1,0 +1,271 @@
+{
+  "version": 1,
+  "meta": {
+    "source": "scripted",
+    "note": "Responses are hand-written (eval/scripted/scripts.json), not model output. Recorded by eval/record_scripted.py."
+  },
+  "records": [
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "Convert 5 kilometers to miles with the unit_convert tool, then use the calculator tool to multiply that result by 3. What is the final number?"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-1-0",
+            "name": "unit_convert",
+            "arguments": {
+              "value": 5,
+              "from_unit": "km",
+              "to_unit": "mi"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "Convert 5 kilometers to miles with the unit_convert tool, then use the calculator tool to multiply that result by 3. What is the final number?"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-1-0",
+                "name": "unit_convert",
+                "arguments": {
+                  "value": 5,
+                  "from_unit": "km",
+                  "to_unit": "mi"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "5 km = 3.10686 mi",
+            "tool_call_id": "call-1-0"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-2-0",
+            "name": "calculator",
+            "arguments": {
+              "expression": "3.10686 * 3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "Convert 5 kilometers to miles with the unit_convert tool, then use the calculator tool to multiply that result by 3. What is the final number?"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-1-0",
+                "name": "unit_convert",
+                "arguments": {
+                  "value": 5,
+                  "from_unit": "km",
+                  "to_unit": "mi"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "5 km = 3.10686 mi",
+            "tool_call_id": "call-1-0"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-2-0",
+                "name": "calculator",
+                "arguments": {
+                  "expression": "3.10686 * 3"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "9.32058",
+            "tool_call_id": "call-2-0"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "5 km is 3.10686 miles; multiplied by 3 that is 9.32058.",
+        "tool_calls": []
+      }
+    }
+  ]
+}

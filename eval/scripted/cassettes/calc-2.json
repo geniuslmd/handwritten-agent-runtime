@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "meta": {
+    "source": "scripted",
+    "note": "Responses are hand-written (eval/scripted/scripts.json), not model output. Recorded by eval/record_scripted.py."
+  },
+  "records": [
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "What is (17 + 25) * 3 - 8? Use the calculator tool."
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call-1-0",
+            "name": "calculator",
+            "arguments": {
+              "expression": "(17 + 25) * 3 - 8"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "What is (17 + 25) * 3 - 8? Use the calculator tool."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call-1-0",
+                "name": "calculator",
+                "arguments": {
+                  "expression": "(17 + 25) * 3 - 8"
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "content": "118",
+            "tool_call_id": "call-1-0"
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "(17 + 25) * 3 - 8 = 118.",
+        "tool_calls": []
+      }
+    }
+  ]
+}

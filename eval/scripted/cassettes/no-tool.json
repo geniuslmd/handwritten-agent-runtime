@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "meta": {
+    "source": "scripted",
+    "note": "Responses are hand-written (eval/scripted/scripts.json), not model output. Recorded by eval/record_scripted.py."
+  },
+  "records": [
+    {
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a small assistant with three tools: calculator (arithmetic), unit_convert (length/weight/temperature) and kb_search (a tiny built-in knowledge base). Use a tool whenever the question needs a calculation, a conversion, or facts from the knowledge base. If a tool returns an error, read it and adapt. Answer concisely."
+          },
+          {
+            "role": "user",
+            "content": "What is the capital of France? Answer directly from your own knowledge; do not use any tools."
+          }
+        ],
+        "tool_specs": [
+          {
+            "name": "calculator",
+            "description": "Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "expression": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "kb_search",
+            "description": "Search the bundled knowledge base (agent loops, tool calling, Tokyo travel, RAG) by keyword overlap.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "top_k": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          },
+          {
+            "name": "unit_convert",
+            "description": "Convert a value between units of length (m/km/mi/ft/inch/cm/mm), weight (kg/g/lb/oz) or temperature (C/F/K).",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "number"
+                },
+                "from_unit": {
+                  "type": "string"
+                },
+                "to_unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "from_unit",
+                "to_unit"
+              ]
+            },
+            "read_only": false,
+            "approval_required": false
+          }
+        ]
+      },
+      "response": {
+        "content": "The capital of France is Paris.",
+        "tool_calls": []
+      }
+    }
+  ]
+}
