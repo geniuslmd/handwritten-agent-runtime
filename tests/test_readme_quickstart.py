@@ -39,15 +39,25 @@ def test_quickstart_runs_and_prints_what_it_says(readme):
     assert out.getvalue().splitlines() == expected
 
 
-def _outline(readme: str) -> tuple[int, int, int, list[str]]:
+def _outline(readme: str) -> tuple[int, int, int, list[str], list[str]]:
     text = (ROOT / readme).read_text(encoding="utf-8")
     headings = len(re.findall(r"^#{2,3} ", text, re.M))
     blocks = len(re.findall(r"^```", text, re.M))
     table_rows = len(re.findall(r"^\|", text, re.M))
     tests = sorted(set(re.findall(r"tests/test_\w+\.py", text)))
-    return headings, blocks, table_rows, tests
+    links = sorted(re.findall(r"\]\(([^)]+)\)", text))
+    return headings, blocks, table_rows, tests, [x for x in links if "README" not in x]
 
 
 def test_japanese_readme_mirrors_the_english_one():
-    """Same sections, code blocks, table rows and test references."""
+    """Same sections, code blocks, table rows, test references and links."""
     assert _outline("README.ja.md") == _outline("README.md")
+
+
+def test_every_test_file_the_docs_cite_exists():
+    texts = [(ROOT / name).read_text(encoding="utf-8") for name in ("README.md", "README.ja.md")]
+    texts += [p.read_text(encoding="utf-8") for p in (ROOT / "docs").glob("*.md")]
+    cited = {path for text in texts for path in re.findall(r"tests/test_\w+\.py", text)}
+    links = {path for text in texts for path in re.findall(r"\]\((docs/[\w./-]+)\)", text)}
+    assert cited and links
+    assert sorted(p for p in cited | links if not (ROOT / p).exists()) == []
