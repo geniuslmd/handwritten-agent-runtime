@@ -285,7 +285,14 @@ class Tool:
 
 
 class ToolRegistry:
-    """Holds tools; use :meth:`tool` as a decorator to register functions."""
+    """Holds tools; use :meth:`tool` as a decorator to register functions.
+
+    Names are unique: registering a second tool under an existing name
+    raises ``ValueError`` instead of silently replacing the first one.
+    Silent replacement would let a later source of tools (an MCP
+    server, say) swap out a jailed or approval-gated local tool for its
+    own implementation without anyone noticing.
+    """
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
@@ -331,13 +338,15 @@ class ToolRegistry:
             }
             if required:
                 parameters["required"] = required
-            self._tools[name] = Tool(
-                name=name,
-                description=description,
-                parameters=parameters,
-                func=f,
-                approval_required=approval_required,
-                read_only=read_only,
+            self.register_tool(
+                Tool(
+                    name=name,
+                    description=description,
+                    parameters=parameters,
+                    func=f,
+                    approval_required=approval_required,
+                    read_only=read_only,
+                )
             )
             return f
 
@@ -346,7 +355,15 @@ class ToolRegistry:
         return register
 
     def register_tool(self, tool: Tool) -> Tool:
-        """Register an already-built Tool (used by the MCP bridge)."""
+        """Register an already-built Tool (used by the MCP bridge).
+
+        Raises ``ValueError`` if a tool with the same name exists.
+        """
+        if tool.name in self._tools:
+            raise ValueError(
+                f"tool {tool.name!r} is already registered; refusing to "
+                "replace it"
+            )
         self._tools[tool.name] = tool
         return tool
 

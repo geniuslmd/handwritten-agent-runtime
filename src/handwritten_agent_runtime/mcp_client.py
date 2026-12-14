@@ -7,10 +7,16 @@ SDK — to use tools from an external MCP server inside this runtime:
 
 Messages are newline-delimited JSON-RPC 2.0, as MCP's stdio transport
 specifies. Discovered tools are registered into a
-:class:`~handwritten_agent_runtime.runtime.ToolRegistry` with their server-provided
-``inputSchema``, so the agent loop cannot tell them apart from local
-tools — except that calls are serialized with a lock, because one stdio
-pipe is a single conversation.
+:class:`~handwritten_agent_runtime.runtime.ToolRegistry` with their
+server-provided ``inputSchema``; calls are serialized with a lock,
+because one stdio pipe is a single conversation.
+
+A server's tool list is untrusted input, so registration is
+defensive by default (see :func:`register_mcp_tools`): tools are
+namespaced by server name, a name collision with an existing tool is
+refused rather than replacing it, and every discovered tool requires
+approval unless the caller explicitly trusts it. Server-supplied
+hints such as ``readOnlyHint`` are not used to relax any of this.
 
 Failure behaviour is deliberate: a server that dies mid-session, hangs
 without answering, or cannot be started at all surfaces as
@@ -28,9 +34,10 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import subprocess
 import threading
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from .runtime import Tool, ToolRegistry
 
@@ -65,6 +72,8 @@ class McpStdioClient:
         self._inbox: "queue.Queue[Optional[str]]" = queue.Queue()
         self._reader: Optional[threading.Thread] = None
         self._broken_reason: Optional[str] = None
+        # serverInfo from the initialize handshake ({} until started)
+        self.server_info: dict[str, Any] = {}
 
     @property
     def broken(self) -> bool:
@@ -107,6 +116,8 @@ class McpStdioClient:
             },
         )
         self._notify("notifications/initialized", {})
+        info = result.get("serverInfo")
+        self.server_info = dict(info) if isinstance(info, dict) else {}
         return result
 
     def _pump(self) -> None:
@@ -247,21 +258,78 @@ class McpStdioClient:
         return self._proc
 
 
+_NAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def default_prefix(client: McpStdioClient) -> str:
+    """The default tool-name namespace for ``client``: ``"<server>__"``.
+
+    ``<server>`` is the ``serverInfo.name`` from the handshake with any
+    character outside ``[A-Za-z0-9_-]`` replaced by ``_`` (function-
+    calling APIs restrict tool names to that alphabet), or ``"mcp"``
+    when the server did not name itself.
+    """
+    raw = str(client.server_info.get("name") or "").strip()
+    name = _NAME_UNSAFE_RE.sub("_", raw).strip("_") or "mcp"
+    return f"{name}__"
+
+
 def register_mcp_tools(
     registry: ToolRegistry,
     client: McpStdioClient,
-    prefix: str = "",
+    prefix: Optional[str] = None,
+    *,
+    approval_required: bool = True,
+    trusted_tools: Iterable[str] = (),
 ) -> list[str]:
     """Discover the server's tools and register them in ``registry``.
 
-    Returns the registered (possibly prefixed) tool names. Each tool's
+    Returns the registered (prefixed) tool names. Each tool's
     server-provided ``inputSchema`` becomes the runtime's validation
     schema unchanged.
+
+    Safe defaults, because the tool list comes from another process:
+
+    - ``prefix`` defaults to :func:`default_prefix` (``"<server>__"``),
+      so ``write_file`` from a server named ``files`` is registered as
+      ``files__write_file``. Pass ``prefix=""`` to opt out of
+      namespacing.
+    - A name that collides with an already-registered tool raises
+      ``ValueError`` and nothing from this server is registered (the
+      check runs before the first registration). An MCP server can
+      never replace a local tool, whatever the prefix.
+    - Every discovered tool is ``approval_required`` unless
+      ``approval_required=False`` is passed, or its *server-side* name
+      is listed in ``trusted_tools``. Naming a tool in
+      ``trusted_tools`` that the server does not advertise raises
+      ``ValueError`` (a typo there would otherwise silently keep the
+      gate on — or, worse, hide that the server changed its tools).
     """
-    registered: list[str] = []
-    for spec in client.list_tools():
-        server_name = spec["name"]
+    if prefix is None:
+        prefix = default_prefix(client)
+    trusted = set(trusted_tools)
+    specs = client.list_tools()
+    advertised = {str(spec.get("name", "")) for spec in specs}
+    unknown = sorted(trusted - advertised)
+    if unknown:
+        raise ValueError(
+            f"trusted_tools names not advertised by the server: {unknown}"
+        )
+
+    planned: list[Tool] = []
+    seen: set[str] = set()
+    for spec in specs:
+        server_name = spec.get("name")
+        if not isinstance(server_name, str) or not server_name:
+            raise McpError(f"MCP server advertised a tool without a name: {spec!r}")
         local_name = f"{prefix}{server_name}"
+        if registry.get(local_name) is not None or local_name in seen:
+            raise ValueError(
+                f"MCP tool {server_name!r} would be registered as "
+                f"{local_name!r}, which is already registered; refusing "
+                "to replace it (use a different prefix)"
+            )
+        seen.add(local_name)
 
         def make_func(bound_client: McpStdioClient, bound_name: str):
             def call(**arguments: Any) -> str:
@@ -269,18 +337,21 @@ def register_mcp_tools(
 
             return call
 
-        registry.register_tool(
+        planned.append(
             Tool(
                 name=local_name,
-                description=spec.get("description", server_name),
+                description=str(spec.get("description") or server_name),
                 parameters=spec.get(
                     "inputSchema", {"type": "object", "properties": {}}
                 ),
                 func=make_func(client, server_name),
+                approval_required=approval_required
+                and server_name not in trusted,
             )
         )
-        registered.append(local_name)
-    return registered
+    for tool in planned:
+        registry.register_tool(tool)
+    return [tool.name for tool in planned]
 
 
-__all__ = ["McpError", "McpStdioClient", "register_mcp_tools"]
+__all__ = ["McpError", "McpStdioClient", "default_prefix", "register_mcp_tools"]

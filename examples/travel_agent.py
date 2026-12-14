@@ -155,7 +155,15 @@ def main() -> int:
             )
             client.start()
             clients.append(client)
-            names = register_mcp_tools(registry, client)
+            # Both servers are local, read-only lookups (weather, lines,
+            # routes, fares, budget arithmetic) and the prompt names
+            # their tools directly, so this example explicitly opts out
+            # of the bridge's safe defaults (server-name namespacing
+            # and per-call approval). Do not copy this for servers
+            # whose tools have side effects.
+            names = register_mcp_tools(
+                registry, client, prefix="", approval_required=False
+            )
             print(f"{server}: registered {names}")
     except Exception as exc:
         print(f"failed to start MCP servers: {exc}", file=sys.stderr)

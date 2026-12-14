@@ -272,14 +272,21 @@ def test_mcp_fixture_tool_call_through_runtime():
     try:
         registry = ToolRegistry()
         names = register_mcp_tools(registry, client)
-        assert names == ["add", "shout"]
+        # namespaced by server name, approval-gated by default
+        assert names == ["fixture-mcp-server__add", "fixture-mcp-server__shout"]
+        assert all(registry.get(n).approval_required for n in names)
         script = [
-            {"tool_calls": [{"name": "add", "arguments": {"a": 19, "b": 23}}]},
+            {"tool_calls": [{"name": "fixture-mcp-server__add",
+                             "arguments": {"a": 19, "b": 23}}]},
             "19 + 23 = 42",
         ]
-        result = Agent(model=ScriptedModel(script), registry=registry).run(
-            "What is 19 + 23?"
-        )
+        approved = []
+        result = Agent(
+            model=ScriptedModel(script),
+            registry=registry,
+            approval_callback=lambda call: approved.append(call.name) or True,
+        ).run("What is 19 + 23?")
+        assert approved == ["fixture-mcp-server__add"]
         tools = tool_messages(result)
         assert len(tools) == 1
         assert tools[0].is_error is False
@@ -304,7 +311,9 @@ def test_mcp_g2_travel_server_tool_call():
     client.start()
     try:
         registry = ToolRegistry()
-        names = register_mcp_tools(registry, client)
+        names = register_mcp_tools(
+            registry, client, prefix="", approval_required=False
+        )
         assert "station_lines" in names
         script = [
             {"tool_calls": [{"name": "station_lines", "arguments": {"station": "新宿"}}]},

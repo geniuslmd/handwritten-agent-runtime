@@ -83,7 +83,9 @@ def test_agent_run_survives_an_mcp_server_crash():
     registry = ToolRegistry()
     try:
         client.start()
-        names = register_mcp_tools(registry, client)
+        names = register_mcp_tools(
+            registry, client, prefix="", approval_required=False
+        )
         assert names == ["ping"]
         script = [
             {"tool_calls": [{"name": "ping", "arguments": {"text": "hi"}}]},
