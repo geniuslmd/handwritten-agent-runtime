@@ -89,6 +89,7 @@ from .grounding import (
     check_grounding,
     required_line_names,
     tool_corpus,
+    tool_evidence,
 )
 from .models import OllamaModel
 from .runtime import Agent, RunResult, ToolRegistry
@@ -245,7 +246,7 @@ def _grade_grounding_rate(spec: dict, result: RunResult) -> GradeResult:
             minutes="minutes" in claim_types,
             distances="distance" in claim_types,
         )
-    report = check_grounding(result.answer, tool_corpus(result.messages), config)
+    report = check_grounding(result.answer, tool_evidence(result.messages), config)
     data = {"rate": report.rate, "total": report.total,
             "grounded": len(report.grounded),
             "unverified": len(report.unverified)}

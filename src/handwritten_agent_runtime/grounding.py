@@ -30,10 +30,29 @@ Claims extracted (configurable via :class:`GroundingConfig`):
   JPY), durations (分, minutes), distances (km / mi / miles /
   マイル / ㎞). Bare numbers are *not* claims: models legitimately
   restate the question's own numbers, which never appear in tool
-  results. A number claim is grounded when some number in the corpus
-  is within ``max(0.05, 1% of the corpus value)`` — wide enough to
-  absorb the model's rounding (3.11 for a returned 3.10686, 9.32 for
-  9.32058), far too narrow to let an invented fare through.
+  results.
+
+A number claim is grounded by a number in the tool results only when
+all of these hold:
+
+- **precision** — the tool's number rounds to the claim at the
+  precision the claim is written with (half a unit in its last
+  digit): "3.11" and "3.1" are roundings of 3.10686, "3.12" is not,
+  and "2040" is not a rounding of 2026. Approximations coarser than
+  the written digits ("約2000円" for 2040) are not recognised.
+- **unit or context** — the tool's number is anchored to the same
+  kind of unit ("2500円", "16 minutes"), or sits under a JSON key
+  naming that kind (``"fare": 210``), or carries no unit at all (a
+  calculator result). Numbers inside dates and clock times
+  ("2026-12-01", "10:30") and numbers tied to some other unit
+  ("980 m", "4200 USD", "3人") are never evidence.
+- **provenance** — the number comes from a successful tool result.
+  Error tool messages are not evidence, and a number that merely
+  echoes the model's *own arguments* to that call (``calculator
+  ("2040")`` returning "2040"; "5 km = ..." echoing ``value=5``) does
+  not ground anything. A claim whose only support is such an echo is
+  reported as *unverified* — the books do not contradict it, but the
+  tool did not vouch for it either.
 
 Grounding is the *precision* side of answer quality: everything the
 answer says should be in the books. The recall twin lives in the
@@ -51,6 +70,11 @@ to the wrong operator, is "grounded" by this check (the alias map
 verifies names, not operators). It catches claims that do not appear
 in the books, nothing more.
 
+Evidence: :func:`check_grounding` accepts plain strings (no echo
+information) or :class:`Evidence` items; :func:`tool_evidence` builds
+the latter from a run's messages, pairing each tool result with the
+arguments of the call that produced it.
+
 Used three ways: directly (:func:`check_grounding`,
 :func:`check_coverage`), inside the runtime
 (``run(..., grounding="warn" | "retry", required_points=...)`` — see
@@ -62,7 +86,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Union
 
 # ---------------------------------------------------------------------------
 # Claim extraction
@@ -92,7 +116,39 @@ _UNIT_PATTERNS: list[tuple[str, "re.Pattern[str]"]] = [
     ("distance", re.compile(rf"({_NUMBER})\s*(?:miles|km|mi|マイル|㎞)(?![A-Za-z])", re.IGNORECASE)),
 ]
 
-_CORPUS_NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+_CORPUS_NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+# Corpus-side context. A number followed (or, for currency, preceded)
+# by one of these units is anchored to that claim kind.
+_CORPUS_UNITS: list[tuple[str, "re.Pattern[str]"]] = [
+    ("fare_jpy", re.compile(r"\s*(?:円|JPY(?![A-Za-z])|yen(?![A-Za-z]))", re.IGNORECASE)),
+    ("minutes", re.compile(r"\s*(?:分|min(?:ute)?s?(?![A-Za-z]))", re.IGNORECASE)),
+    ("distance", re.compile(r"\s*(?:km|mi|miles?|マイル|㎞)(?![A-Za-z])", re.IGNORECASE)),
+]
+_CURRENCY_BEFORE_RE = re.compile(r"(?:¥|￥|JPY\s*)$", re.IGNORECASE)
+# Any other unit right after a number makes it evidence for nothing.
+_OTHER_UNIT_RE = re.compile(
+    r"\s?(?:%|°|℃|"
+    r"(?:m|cm|mm|kg|g|lb|lbs|oz|ft|inch|inches|C|F|K|h|hr|hrs|hours?|"
+    r"s|sec|secs|seconds?|USD|EUR|GBP|CNY|people|persons?|stops?|"
+    r"stations?|times?|steps?|items?|days?|weeks?|months?|years?)"
+    r"(?![A-Za-z])|[\u30a0-\u30ff\u4e00-\u9fff])"
+)
+# Dates and clock times: their digits are never quantities.
+_DATE_TIME_RE = re.compile(
+    r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    r"|\d{4}年\d{1,2}月(?:\d{1,2}日)?"
+    r"|\d{1,2}月\d{1,2}日"
+    r"|\d{1,2}:\d{2}(?::\d{2})?"
+    r"|\d{1,2}時(?:\d{1,2}分)?"
+)
+# The JSON-ish key right before a number: "fare": 210, minutes=12
+_KEY_BEFORE_RE = re.compile(r"[\"']?([A-Za-z_\u3040-\u9fff]+)[\"']?\s*[:=]\s*$")
+_KEY_KINDS: list[tuple[str, tuple[str, ...]]] = [
+    ("fare_jpy", ("fare", "price", "cost", "yen", "jpy", "運賃", "料金", "金額")),
+    ("minutes", ("minute", "duration", "time", "所要", "分")),
+    ("distance", ("distance", "km", "mile", "距離")),
+]
 
 # English rail-line names: one to four capitalized words ending in
 # "Line" ("Yamanote Line", "Tokyo Metro Meguro Line"). Sentence glue
@@ -219,9 +275,10 @@ class GroundingReport:
     claims: list[Claim] = field(default_factory=list)
     grounded: list[Claim] = field(default_factory=list)
     ungrounded: list[Claim] = field(default_factory=list)
-    # Claims that could not be checked at all (an English line name
-    # with no alias coverage). Excluded from the rate: unknown is not
-    # the same as wrong, and never counted as grounded either.
+    # Claims that could not be checked: an English line name with no
+    # alias coverage, or a number whose only support is an echo of the
+    # model's own tool arguments. Excluded from the rate: unknown is
+    # not the same as wrong, and never counted as grounded either.
     unverified: list[Claim] = field(default_factory=list)
 
     @property
@@ -250,19 +307,94 @@ class GroundingReport:
         }
 
 
-def _corpus_numbers(corpus: str) -> list[float]:
-    return [
-        _parse_number(m.group(0))
-        for m in _CORPUS_NUMBER_RE.finditer(corpus)
-    ]
+@dataclass
+class Evidence:
+    """One successful tool result plus the numbers its call was given.
+
+    ``echoed`` holds every number in the call's arguments; a corpus
+    number equal to one of them is an echo of the model's own input
+    and does not ground a claim (see module docstring).
+    """
+
+    text: str
+    echoed: set[float] = field(default_factory=set)
 
 
-def _number_grounded(value: float, corpus_numbers: list[float]) -> bool:
-    for candidate in corpus_numbers:
-        tolerance = max(0.05, 0.01 * abs(candidate))
-        if abs(value - candidate) <= tolerance:
-            return True
-    return False
+EvidenceLike = Union[str, Evidence]
+
+
+@dataclass
+class _CorpusNumber:
+    value: float
+    kind: str  # a claim kind, "bare" (no unit) or "other" (never evidence)
+    echo: bool
+
+
+def _key_kind(key: str) -> Optional[str]:
+    lowered = key.lower()
+    for kind, words in _KEY_KINDS:
+        if any(word in lowered for word in words):
+            return kind
+    return None
+
+
+def _classify(text: str, start: int, end: int) -> str:
+    after = text[end:end + 12]
+    for kind, pattern in _CORPUS_UNITS:
+        if pattern.match(after):
+            return kind
+    if _CURRENCY_BEFORE_RE.search(text[max(0, start - 5):start]):
+        return "fare_jpy"
+    if _OTHER_UNIT_RE.match(after):
+        return "other"
+    key = _KEY_BEFORE_RE.search(text[max(0, start - 40):start])
+    if key is not None:
+        return _key_kind(key.group(1)) or "bare"
+    return "bare"
+
+
+def _corpus_numbers(evidence: Evidence) -> list[_CorpusNumber]:
+    text = evidence.text
+    in_dates = [m.span() for m in _DATE_TIME_RE.finditer(text)]
+    numbers: list[_CorpusNumber] = []
+    for match in _CORPUS_NUMBER_RE.finditer(text):
+        start, end = match.span()
+        if any(a <= start < b for a, b in in_dates):
+            continue  # part of a date or a clock time
+        if start > 0 and text[start - 1] in ".":
+            continue  # tail of a dotted token (version, IP, decimal)
+        value = _parse_number(match.group(0))
+        numbers.append(
+            _CorpusNumber(
+                value=value,
+                kind=_classify(text, start, end),
+                echo=any(abs(value - e) < 1e-9 for e in evidence.echoed),
+            )
+        )
+    return numbers
+
+
+def _claim_tolerance(claim_text: str) -> float:
+    """Half a unit in the last written digit of the claim's number."""
+    match = _CORPUS_NUMBER_RE.search(claim_text)
+    digits = match.group(0) if match else ""
+    decimals = len(digits.split(".", 1)[1]) if "." in digits else 0
+    return 0.5 * 10.0 ** (-decimals) + 1e-9
+
+
+def _number_verdict(claim: Claim, numbers: list[_CorpusNumber]) -> str:
+    """"grounded", "unverified" (echo-only support) or "ungrounded"."""
+    tolerance = _claim_tolerance(claim.text)
+    value = float(claim.value)
+    echo_only = False
+    for number in numbers:
+        if number.kind not in (claim.kind, "bare"):
+            continue
+        if abs(value - number.value) <= tolerance:
+            if not number.echo:
+                return "grounded"
+            echo_only = True
+    return "unverified" if echo_only else "ungrounded"
 
 
 def _verify_english_line(
@@ -291,13 +423,22 @@ def _verify_english_line(
 
 def check_grounding(
     answer: Optional[str],
-    corpus_texts: Iterable[str],
+    corpus_texts: Iterable[EvidenceLike],
     config: Optional[GroundingConfig] = None,
 ) -> GroundingReport:
-    """Check every claim in ``answer`` against the tool-result corpus."""
+    """Check every claim in ``answer`` against the tool-result corpus.
+
+    ``corpus_texts`` items are tool-result strings or :class:`Evidence`
+    (use :func:`tool_evidence` to get echo-aware evidence from a run).
+    """
     config = config or GroundingConfig()
-    corpus = "\n".join(t for t in corpus_texts if t)
-    numbers = _corpus_numbers(corpus)
+    evidence = [
+        item if isinstance(item, Evidence) else Evidence(str(item))
+        for item in corpus_texts
+        if item
+    ]
+    corpus = "\n".join(e.text for e in evidence if e.text)
+    numbers = [n for e in evidence for n in _corpus_numbers(e)]
     report = GroundingReport()
     for claim in extract_claims(answer or "", config):
         report.claims.append(claim)
@@ -317,11 +458,11 @@ def check_grounding(
                 "unverified": report.unverified,
             }[verdict]
         else:
-            bucket = (
-                report.grounded
-                if _number_grounded(float(claim.value), numbers)
-                else report.ungrounded
-            )
+            bucket = {
+                "grounded": report.grounded,
+                "ungrounded": report.ungrounded,
+                "unverified": report.unverified,
+            }[_number_verdict(claim, numbers)]
         bucket.append(claim)
     return report
 
@@ -448,11 +589,55 @@ def combined_quality(
 
 
 def tool_corpus(messages: Iterable[Any]) -> list[str]:
-    """The tool-result texts of a run (its grounding corpus)."""
+    """The successful tool-result texts of a run.
+
+    Error tool messages (``is_error``) are excluded: an error text is
+    not a fact the tool vouched for.
+    """
     return [
         m.content
         for m in messages
-        if getattr(m, "role", None) == "tool" and getattr(m, "content", None)
+        if getattr(m, "role", None) == "tool"
+        and getattr(m, "content", None)
+        and not getattr(m, "is_error", False)
+    ]
+
+
+def _argument_numbers(value: Any) -> set[float]:
+    if isinstance(value, bool):
+        return set()
+    if isinstance(value, (int, float)):
+        return {float(value)}
+    if isinstance(value, str):
+        return {_parse_number(m.group(0)) for m in _CORPUS_NUMBER_RE.finditer(value)}
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        found: set[float] = set()
+        for item in value:
+            found |= _argument_numbers(item)
+        return found
+    return set()
+
+
+def tool_evidence(messages: Iterable[Any]) -> list[Evidence]:
+    """The grounding evidence of a run: successful tool results, each
+    paired with the numbers in the arguments of the call that produced
+    it (see :class:`Evidence`)."""
+    messages = list(messages)
+    arguments: dict[str, Any] = {}
+    for m in messages:
+        for call in getattr(m, "tool_calls", None) or []:
+            arguments[call.id] = call.arguments
+    return [
+        Evidence(
+            text=m.content,
+            echoed=_argument_numbers(arguments.get(m.tool_call_id, {})),
+        )
+        for m in messages
+        if getattr(m, "role", None) == "tool"
+        and getattr(m, "content", None)
+        and not getattr(m, "is_error", False)
     ]
 
 
@@ -460,6 +645,7 @@ __all__ = [
     "AnswerQualityReport",
     "Claim",
     "CoverageReport",
+    "Evidence",
     "GroundingConfig",
     "GroundingReport",
     "check_coverage",
@@ -470,4 +656,5 @@ __all__ = [
     "extract_line_names",
     "required_line_names",
     "tool_corpus",
+    "tool_evidence",
 ]

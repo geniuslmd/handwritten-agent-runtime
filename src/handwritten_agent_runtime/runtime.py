@@ -108,6 +108,7 @@ from .grounding import (
     check_coverage,
     check_grounding,
     tool_corpus,
+    tool_evidence,
 )
 from .validation import EnumExtractor, resolve_enum_bindings, validate_output
 
@@ -1465,7 +1466,7 @@ class Agent:
                     if grounding != "off":
                         report = check_grounding(
                             response.content,
-                            corpus,
+                            tool_evidence(messages),
                             grounding_config,
                         )
                         last_grounding_report = report
