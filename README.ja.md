@@ -354,7 +354,7 @@ python -m venv .venv && .venv/bin/pip install ".[dev]"   # 開発時は -e で�
 .venv/bin/handwritten-agent --ollama "12 * (3 + 4) は?"   # ローカル Ollama で実行
 .venv/bin/python -m pytest -q                  # テスト
 .venv/bin/handwritten-agent-eval --runs 3      # Ollama ライブ評価（要 ollama serve、リポジトリ直下で）
-G2_TRAVEL_AGENT_ROOT=/path/to/langgraph-mcp-travel-agent \
+TRAVEL_MCP_PROJECT_DIR=/path/to/langgraph-mcp-travel-agent \
   .venv/bin/python examples/travel_agent.py    # 応用例: G2 の MCP サーバーを駆動
 .venv/bin/python examples/file_research.py     # 応用例: jail 内ファイル調査（スクリプト版）
 ```
@@ -362,7 +362,7 @@ G2_TRAVEL_AGENT_ROOT=/path/to/langgraph-mcp-travel-agent \
 MCP サーバー側のツールも同じレジストリに混ぜられる
 （`src/handwritten_agent_runtime/mcp_client.py` の `register_mcp_tools`）。テストでは fixture の
 MCP サーバーで検証し、加えて別プロジェクト（G2 の旅行エージェント）の
-FastMCP サーバー実物への接続テストも、環境変数 `G2_TRAVEL_AGENT_ROOT`
+FastMCP サーバー実物への接続テストも、環境変数 `TRAVEL_MCP_PROJECT_DIR`
 が設定されていれば走る（未設定ならスキップ）。`examples/travel_agent.py`
 はその実物 2 サーバー（天気・路線・経路・運賃・予算）を本ランタイムから
 駆動する応用例である。
@@ -370,7 +370,7 @@ FastMCP サーバー実物への接続テストも、環境変数 `G2_TRAVEL_AGE
 ## テストと実測
 
 - **pytest: 230 件（229 件通過、1 件スキップ**。スキップは
-  `G2_TRAVEL_AGENT_ROOT` が未設定のときの任意の実サーバー接続
+  `TRAVEL_MCP_PROJECT_DIR` が未設定のときの任意の実サーバー接続
   テスト）。ScriptedModel と fixture の MCP サーバーで動き、
   ネットワークも LLM も使わない。タイムアウトや並列性を確かめる
   ため、短い実時間の sleep を使うテストが一部ある。CI は Python

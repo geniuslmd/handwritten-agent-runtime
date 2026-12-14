@@ -34,7 +34,7 @@ python -m venv .venv && .venv/bin/pip install ".[dev]"   # or -e for development
 .venv/bin/python -m pytest -q                  # tests (no network, no LLM)
 .venv/bin/handwritten-agent-eval --runs 3      # live eval (needs `ollama serve`), run from the repo root
 .venv/bin/python examples/file_research.py     # jailed file-research example (scripted)
-G2_TRAVEL_AGENT_ROOT=/path/to/langgraph-mcp-travel-agent \
+TRAVEL_MCP_PROJECT_DIR=/path/to/langgraph-mcp-travel-agent \
   .venv/bin/python examples/travel_agent.py    # drives another project's MCP servers (needs Ollama)
 ```
 
@@ -321,7 +321,7 @@ with `eval/record_cassette.py`) is replayed in the tests.
 ## Tests and measurements
 
 - **pytest: 230 tests (229 pass, 1 skipped** unless
-  `G2_TRAVEL_AGENT_ROOT` points at the optional live MCP server). They
+  `TRAVEL_MCP_PROJECT_DIR` points at the optional live MCP server). They
   use `ScriptedModel` and fixture MCP servers: no network and no LLM.
   A few use short real sleeps to exercise timeouts and concurrency.
   Seeded fuzz tests (stdlib `random` only) check that the calculator,

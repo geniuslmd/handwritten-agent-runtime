@@ -39,10 +39,15 @@ under an output schema whose per-item enum is *dynamic*
 tools returned during that run, so an invented line fails validation
 and is fed back through the runtime's correction loop.
 
-Usage:  G2_TRAVEL_AGENT_ROOT=/path/to/langgraph-mcp-travel-agent \
+Usage:  TRAVEL_MCP_PROJECT_DIR=/path/to/langgraph-mcp-travel-agent \
         python examples/travel_agent.py
-Requires: a checkout of the G2 project (with its own .venv) at the path
-in ``G2_TRAVEL_AGENT_ROOT``, and a local Ollama server (ollama serve).
+
+``TRAVEL_MCP_PROJECT_DIR`` is the path to a checkout of the separate
+langgraph-mcp-travel-agent project ("G2"): the example launches
+``src/live_server.py`` and ``src/local_server.py`` from it with that
+checkout's own interpreter, ``.venv/bin/python``, so the checkout
+needs its dependencies installed in a ``.venv``. A local Ollama server
+(``ollama serve``) is required as well.
 """
 
 from __future__ import annotations
@@ -57,9 +62,9 @@ from handwritten_agent_runtime.mcp_client import McpStdioClient, register_mcp_to
 from handwritten_agent_runtime.models import OllamaModel
 from handwritten_agent_runtime.runtime import Agent, ToolRegistry, format_trace
 
-# Location of the G2 project checkout; nothing is assumed about the
-# machine this runs on.
-G2_ROOT_ENV = "G2_TRAVEL_AGENT_ROOT"
+# Location of the travel MCP project checkout; nothing is assumed
+# about the machine this runs on.
+PROJECT_DIR_ENV = "TRAVEL_MCP_PROJECT_DIR"
 
 QUESTION = (
     "I'm planning a day trip in Tokyo. Please do all of the following "
@@ -146,11 +151,12 @@ def _required_lines(texts: list[str]) -> list[str]:
 
 
 def main() -> int:
-    root = os.environ.get(G2_ROOT_ENV)
+    root = os.environ.get(PROJECT_DIR_ENV)
     if not root:
         print(
-            f"set {G2_ROOT_ENV} to a checkout of the G2 travel-agent "
-            "project (langgraph-mcp-travel-agent) to run this example",
+            f"set {PROJECT_DIR_ENV} to a checkout of the "
+            "langgraph-mcp-travel-agent project (with its .venv) to run "
+            "this example",
             file=sys.stderr,
         )
         return 2
