@@ -6,7 +6,7 @@
 - The runtime's grounding modes — "warn" records the report without
   touching the answer; "retry" feeds ungrounded claims back once and
   the rewritten answer is re-checked.
-- Dynamic enums (招 1) at runtime level — a structured answer whose
+- Dynamic enums (measure 1) at runtime level — a structured answer whose
   line field is bound to the values a tool actually returned: a
   fabricated line fails validation and is corrected through the
   existing feedback loop.
