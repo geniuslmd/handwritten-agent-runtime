@@ -266,7 +266,7 @@ Ollama が無かったため。数字は推測で書き換えていない）。
 
 ## 応用例: 旅行エージェント（examples/travel_agent.py、2026-12-09 に 1 回実行）
 
-別プロジェクト（G2）の MCP サーバー 2 つ（travel-live /
+別プロジェクト（langgraph-mcp-travel-agent）の MCP サーバー 2 つ（travel-live /
 travel-local、FastMCP）を本ランタイムの手書き MCP クライアントで
 接続し、天気・駅の路線・経路・予算の 4 件を 1 回の質問で処理した。
 

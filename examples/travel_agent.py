@@ -1,7 +1,7 @@
 """Example application: a Tokyo travel agent built on the runtime.
 
 The agent's tools come entirely from another project's two MCP
-servers — G2 (langgraph-mcp-travel-agent) — connected through this
+servers (langgraph-mcp-travel-agent), connected through this
 runtime's hand-written MCP client bridge (JSON-RPC over stdio, no MCP
 SDK on this side):
 
@@ -43,7 +43,7 @@ Usage:  TRAVEL_MCP_PROJECT_DIR=/path/to/langgraph-mcp-travel-agent \
         python examples/travel_agent.py
 
 ``TRAVEL_MCP_PROJECT_DIR`` is the path to a checkout of the separate
-langgraph-mcp-travel-agent project ("G2"): the example launches
+langgraph-mcp-travel-agent project: the example launches
 ``src/live_server.py`` and ``src/local_server.py`` from it with that
 checkout's own interpreter, ``.venv/bin/python``, so the checkout
 needs its dependencies installed in a ``.venv``. A local Ollama server
@@ -160,10 +160,10 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    g2_root = Path(root).expanduser()
-    g2_python = g2_root / ".venv/bin/python"
-    if not g2_python.exists():
-        print(f"G2 project venv not found at {g2_python}", file=sys.stderr)
+    project_dir = Path(root).expanduser()
+    project_python = project_dir / ".venv/bin/python"
+    if not project_python.exists():
+        print(f"travel project venv not found at {project_python}", file=sys.stderr)
         return 2
 
     registry = ToolRegistry()
@@ -171,7 +171,7 @@ def main() -> int:
     try:
         for server in ("live_server.py", "local_server.py"):
             client = McpStdioClient(
-                [str(g2_python), str(g2_root / "src" / server)]
+                [str(project_python), str(project_dir / "src" / server)]
             )
             client.start()
             clients.append(client)
