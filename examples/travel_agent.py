@@ -38,14 +38,16 @@ under an output schema whose per-item enum is *dynamic*
 tools returned during that run, so an invented line fails validation
 and is fed back through the runtime's correction loop.
 
-Usage:  .venv/bin/python examples/travel_agent.py
-Requires: the G2 project at ~/workspace/projects/langgraph-mcp-travel-agent
-with its own .venv, and a local Ollama server (ollama serve).
+Usage:  G2_TRAVEL_AGENT_ROOT=/path/to/langgraph-mcp-travel-agent \
+        python examples/travel_agent.py
+Requires: a checkout of the G2 project (with its own .venv) at the path
+in ``G2_TRAVEL_AGENT_ROOT``, and a local Ollama server (ollama serve).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -54,8 +56,9 @@ from handwritten_agent_runtime.mcp_client import McpStdioClient, register_mcp_to
 from handwritten_agent_runtime.models import OllamaModel
 from handwritten_agent_runtime.runtime import Agent, ToolRegistry, format_trace
 
-G2_ROOT = Path.home() / "workspace/projects/langgraph-mcp-travel-agent"
-G2_PYTHON = G2_ROOT / ".venv/bin/python"
+# Location of the G2 project checkout; nothing is assumed about the
+# machine this runs on.
+G2_ROOT_ENV = "G2_TRAVEL_AGENT_ROOT"
 
 QUESTION = (
     "I'm planning a day trip in Tokyo. Please do all of the following "
@@ -142,8 +145,18 @@ def _required_lines(texts: list[str]) -> list[str]:
 
 
 def main() -> int:
-    if not G2_PYTHON.exists():
-        print(f"G2 project venv not found at {G2_PYTHON}", file=sys.stderr)
+    root = os.environ.get(G2_ROOT_ENV)
+    if not root:
+        print(
+            f"set {G2_ROOT_ENV} to a checkout of the G2 travel-agent "
+            "project (langgraph-mcp-travel-agent) to run this example",
+            file=sys.stderr,
+        )
+        return 2
+    g2_root = Path(root).expanduser()
+    g2_python = g2_root / ".venv/bin/python"
+    if not g2_python.exists():
+        print(f"G2 project venv not found at {g2_python}", file=sys.stderr)
         return 2
 
     registry = ToolRegistry()
@@ -151,7 +164,7 @@ def main() -> int:
     try:
         for server in ("live_server.py", "local_server.py"):
             client = McpStdioClient(
-                [str(G2_PYTHON), str(G2_ROOT / "src" / server)]
+                [str(g2_python), str(g2_root / "src" / server)]
             )
             client.start()
             clients.append(client)

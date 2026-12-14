@@ -3,12 +3,13 @@
 parallel tool calls, the event stream, approval hooks, context trimming,
 tool-result truncation, model retry, trace JSON export, and the MCP
 client bridge (against a fixture server, plus the G2 travel server when
-it is present on this machine).
+G2_TRAVEL_AGENT_ROOT points at a checkout of it).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -21,7 +22,10 @@ from handwritten_agent_runtime.runtime import Agent, TokenBudgetContextPolicy, T
 from handwritten_agent_runtime.tools import build_registry
 
 FIXTURE_SERVER = Path(__file__).parent / "fixture_mcp_server.py"
-G2_ROOT = Path.home() / "workspace/projects/langgraph-mcp-travel-agent"
+# Optional live integration target: a checkout of the G2 travel-agent
+# project. The test is skipped unless the variable points at one.
+_G2_ENV = os.environ.get("G2_TRAVEL_AGENT_ROOT")
+G2_ROOT = Path(_G2_ENV).expanduser() if _G2_ENV else None
 
 
 def tool_messages(result):
@@ -297,8 +301,8 @@ def test_mcp_fixture_tool_call_through_runtime():
 
 
 @pytest.mark.skipif(
-    not (G2_ROOT / ".venv/bin/python").exists(),
-    reason="G2 travel project not present on this machine",
+    G2_ROOT is None or not (G2_ROOT / ".venv/bin/python").exists(),
+    reason="set G2_TRAVEL_AGENT_ROOT to a G2 checkout with a .venv to run",
 )
 def test_mcp_g2_travel_server_tool_call():
     """Live integration: the G2 project's FastMCP server, called through
