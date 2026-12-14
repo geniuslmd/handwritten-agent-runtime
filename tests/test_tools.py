@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 
 from handwritten_agent_runtime.tools import calculator, kb_search, unit_convert
@@ -69,6 +71,26 @@ def test_calculator_rejects_division_by_zero():
 
 
 # unit_convert ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("expression", ["1if 1 else 2", "1or 2", "12in", "0x1for"])
+def test_calculator_rejects_glued_literals_without_python_warnings(expression):
+    # Python's parser only *warns* about "1if"; the calculator's input
+    # comes from a model, so it rejects it outright and stays quiet.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="directly followed"):
+            calculator(expression)
+    assert [str(w.message) for w in caught] == []
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [("1e5", "100000"), ("2.5e-1", "0.25"), ("1_000", "1000"),
+     ("0x10", "16"), ("5.", "5"), ("log(1e1)", "2.302585092994046")],
+)
+def test_calculator_still_accepts_valid_literals(expression, expected):
+    assert calculator(expression) == expected
 
 
 def test_unit_convert_length():

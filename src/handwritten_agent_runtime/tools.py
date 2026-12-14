@@ -50,6 +50,35 @@ _CONSTANTS = {"pi": math.pi, "e": math.e}
 
 MAX_EXPONENT = 1000
 
+# A numeric literal glued to a following name ("1if", "12in", "0x1for").
+# Python's parser accepts some of these with a SyntaxWarning ("invalid
+# decimal literal") and rejects others; either way they are never a
+# valid calculator expression, so they are refused before parsing —
+# which also keeps model-supplied garbage from printing warnings. The
+# scan tokenizes left to right like Python does (numbers, names, any
+# other character), so "1e5", "0x1f" and "log10" are single tokens.
+_LEX_RE = re.compile(
+    r"(?P<num>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
+    r"|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)"
+    r"|(?P<name>[^\W\d]\w*)"
+    r"|.",
+    re.DOTALL,
+)
+
+
+def _glued_literal(expression: str) -> str | None:
+    """The first number token directly followed by a name, if any."""
+    previous: re.Match[str] | None = None
+    for token in _LEX_RE.finditer(expression):
+        if (
+            token.lastgroup == "name"
+            and previous is not None
+            and previous.lastgroup == "num"
+        ):
+            return previous.group(0) + token.group(0)
+        previous = token
+    return None
+
 
 def _eval_node(node: ast.AST) -> float:
     if isinstance(node, ast.Expression):
@@ -93,6 +122,12 @@ def _eval_node(node: ast.AST) -> float:
 
 def calculator(expression: str) -> str:
     """Evaluate an arithmetic expression safely (+ - * / // % **, parentheses, sqrt/log/sin/cos/floor/ceil, pi/e)."""
+    glued = _glued_literal(expression)
+    if glued is not None:
+        raise ValueError(
+            f"could not parse expression: {glued[:40]!r} is a number "
+            "directly followed by a name"
+        )
     try:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError as exc:
