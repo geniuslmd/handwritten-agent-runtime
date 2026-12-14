@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -304,9 +305,12 @@ class OllamaModel:
                     args = json.loads(args)
                 except json.JSONDecodeError:
                     args = {}
+            # Ollama does not assign call ids; make them unique per call
+            # so an approval decision keyed by id can only ever match
+            # the call it was made for (a per-turn counter would repeat).
             calls.append(
                 ToolCall(
-                    id=f"ollama-{i}",
+                    id=f"ollama-{uuid.uuid4().hex[:16]}-{i}",
                     name=fn.get("name", ""),
                     arguments=args,
                 )

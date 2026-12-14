@@ -84,6 +84,8 @@ from __future__ import annotations
 import concurrent.futures
 import inspect
 import json
+import os
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -664,11 +666,124 @@ class RunResult:
 # --------------------------------------------------------------------------
 
 CHECKPOINT_VERSION = 1
+_CHECKPOINT_STOP_REASONS = ("awaiting_approval", "max_steps", "budget_exceeded")
+
+
+class CheckpointError(ValueError):
+    """A checkpoint file is unreadable, malformed or inconsistent."""
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_call(raw: Any, where: str) -> None:
+    if not isinstance(raw, dict):
+        raise CheckpointError(f"{where}: expected an object")
+    if not isinstance(raw.get("id"), str) or not raw["id"]:
+        raise CheckpointError(f"{where}: id must be a non-empty string")
+    if not isinstance(raw.get("name"), str) or not raw["name"]:
+        raise CheckpointError(f"{where}: name must be a non-empty string")
+    if not isinstance(raw.get("arguments", {}), dict):
+        raise CheckpointError(f"{where}: arguments must be an object")
+
+
+def validate_checkpoint(data: Any) -> dict[str, Any]:
+    """Check a checkpoint's structure and internal consistency.
+
+    Returns ``data`` unchanged, or raises :class:`CheckpointError`.
+    Besides shapes and types, it checks that every pending call is one
+    of the tool calls of the final assistant message — exactly as the
+    model requested it, still unanswered — so that resuming can only
+    execute what the paused run actually asked for.
+    """
+    if not isinstance(data, dict):
+        raise CheckpointError("checkpoint must be a JSON object")
+    if data.get("version") != CHECKPOINT_VERSION:
+        raise CheckpointError(
+            f"unsupported checkpoint version {data.get('version')!r} "
+            f"(expected {CHECKPOINT_VERSION})"
+        )
+    if data.get("stop_reason") not in _CHECKPOINT_STOP_REASONS:
+        raise CheckpointError(
+            f"unexpected stop_reason {data.get('stop_reason')!r}"
+        )
+    steps_used = data.get("steps_used")
+    if not _is_int(steps_used) or steps_used < 0:
+        raise CheckpointError("steps_used must be a non-negative integer")
+    pending_step = data.get("pending_step")
+    if pending_step is not None and (not _is_int(pending_step) or pending_step < 0):
+        raise CheckpointError("pending_step must be a non-negative integer or null")
+    messages = data.get("messages")
+    if not isinstance(messages, list):
+        raise CheckpointError("messages must be a list")
+    for n, raw in enumerate(messages):
+        if not isinstance(raw, dict):
+            raise CheckpointError(f"messages[{n}]: expected an object")
+        if raw.get("role") not in ROLES:
+            raise CheckpointError(f"messages[{n}]: unknown role {raw.get('role')!r}")
+        if not isinstance(raw.get("content", ""), str):
+            raise CheckpointError(f"messages[{n}]: content must be a string")
+        calls = raw.get("tool_calls", [])
+        if not isinstance(calls, list):
+            raise CheckpointError(f"messages[{n}]: tool_calls must be a list")
+        for k, call in enumerate(calls):
+            _check_call(call, f"messages[{n}].tool_calls[{k}]")
+        if raw.get("tool_call_id") is not None and not isinstance(
+            raw["tool_call_id"], str
+        ):
+            raise CheckpointError(f"messages[{n}]: tool_call_id must be a string")
+    trace = data.get("trace")
+    if not isinstance(trace, list) or not all(
+        isinstance(span, dict) and isinstance(span.get("kind"), str)
+        for span in trace
+    ):
+        raise CheckpointError("trace must be a list of span objects")
+    usage = data.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        raise CheckpointError("usage must be an object or null")
+    pending = data.get("pending_calls", [])
+    if not isinstance(pending, list):
+        raise CheckpointError("pending_calls must be a list")
+    for k, call in enumerate(pending):
+        _check_call(call, f"pending_calls[{k}]")
+    if pending:
+        if data["stop_reason"] != "awaiting_approval":
+            raise CheckpointError(
+                "pending_calls present but stop_reason is not awaiting_approval"
+            )
+        last = messages[-1] if messages else {}
+        if last.get("role") != "assistant":
+            raise CheckpointError(
+                "pending calls must answer the final assistant message"
+            )
+        requested = {
+            c["id"]: (c["name"], c.get("arguments", {}))
+            for c in last.get("tool_calls", [])
+        }
+        ids = [c["id"] for c in pending]
+        if len(set(ids)) != len(ids):
+            raise CheckpointError("pending call ids are not unique")
+        for call in pending:
+            if requested.get(call["id"]) != (call["name"], call.get("arguments", {})):
+                raise CheckpointError(
+                    f"pending call {call['id']!r} does not match a tool call "
+                    "of the final assistant message"
+                )
+    return data
 
 
 def load_checkpoint(path: str | Path) -> dict[str, Any]:
-    """Read a checkpoint file written by a paused/exhausted run."""
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    """Read and validate a checkpoint written by a paused/exhausted run.
+
+    Raises :class:`CheckpointError` if the file is not valid JSON or
+    fails :func:`validate_checkpoint`.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CheckpointError(f"cannot read checkpoint {path}: {exc}") from exc
+    return validate_checkpoint(data)
 
 
 # --------------------------------------------------------------------------
@@ -888,9 +1003,12 @@ class Agent:
     ) -> RunResult:
         """Continue a checkpointed run. Built on :meth:`resume_events`.
 
-        ``approval_decisions`` maps a pending tool call's id — or, as a
-        convenience, its tool name — to True (execute it) or False (the
-        model receives the usual denial error message). ``extra_steps``
+        ``approval_decisions`` maps a pending tool call's id (see
+        ``RunResult.pending_calls``) to True (execute it) or False (the
+        model receives the usual denial error message). Decisions are
+        per call, never per tool name: a key that is not the id of a
+        pending call raises ``ValueError``, so a name-keyed or stale
+        decisions dict cannot approve calls nobody looked at. ``extra_steps``
         extends the step budget beyond what the original run consumed;
         when 0, this agent's own ``max_steps`` is granted as the
         additional allowance. ``required_points`` and
@@ -961,6 +1079,15 @@ class Agent:
         # Usage accumulates across segments; older checkpoints have none.
         usage = Usage.from_dict(data.get("usage") or {})
 
+        decisions = dict(approval_decisions or {})
+        unknown = sorted(set(decisions) - {c.id for c in pending})
+        if unknown:
+            raise ValueError(
+                "approval_decisions keys must be ids of pending calls; "
+                f"unknown: {unknown}; pending: "
+                + ", ".join(f"{c.id} ({c.name})" for c in pending)
+            )
+
         yield RunEvent(
             "run_started",
             detail=f"resumed from checkpoint {checkpoint_path}",
@@ -968,14 +1095,12 @@ class Agent:
         )
 
         if pending:
-            decisions = approval_decisions or {}
             missing = [
                 c
                 for c in pending
                 if (tool := self.registry.get(c.name)) is not None
                 and tool.approval_required
                 and c.id not in decisions
-                and c.name not in decisions
             ]
             if missing:
                 trace.append(
@@ -1634,10 +1759,26 @@ class Agent:
         path = Path(self.checkpoint_path)
         if path.parent and str(path.parent) not in ("", "."):
             path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        # Atomic replace: write a temp file in the same directory, fsync
+        # it, then os.replace() it over the target. A crash at any
+        # point leaves either the old checkpoint or the new one, never
+        # a truncated mix.
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
         )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     # -- internals ---------------------------------------------------------
 
@@ -1692,7 +1833,7 @@ class Agent:
         (in request order), then one event per finished call together with
         its tool message, also in request order. ``decisions`` (used when
         resuming a checkpoint) supplies out-of-band approval verdicts,
-        keyed by call id or tool name.
+        keyed by call id.
         """
         outcomes: dict[int, Message] = {}
         runnable: list[tuple[int, ToolCall]] = []
@@ -1783,11 +1924,8 @@ class Agent:
             None,
         )
         approved: Optional[bool] = None
-        if decisions is not None:
-            if call.id in decisions:
-                approved = bool(decisions[call.id])
-            elif call.name in decisions:
-                approved = bool(decisions[call.name])
+        if decisions is not None and call.id in decisions:
+            approved = bool(decisions[call.id])
         if approved is None and self.approval_callback is not None:
             try:
                 approved = bool(self.approval_callback(call))
@@ -1975,6 +2113,7 @@ __all__ = [
     "Agent",
     "ApprovalCallback",
     "CHECKPOINT_VERSION",
+    "CheckpointError",
     "ContextPolicy",
     "Message",
     "Model",
@@ -1990,5 +2129,6 @@ __all__ = [
     "estimate_tokens",
     "format_trace",
     "load_checkpoint",
+    "validate_checkpoint",
     "trace_to_json",
 ]

@@ -57,6 +57,11 @@ def _paused_run(tmp_path: Path) -> Path:
     return ckpt
 
 
+def _pending_id(ckpt: Path) -> str:
+    (call,) = load_checkpoint(ckpt)["pending_calls"]
+    return call["id"]
+
+
 def test_checkpoint_file_round_trips_run_state(tmp_path):
     ckpt = tmp_path / "run.json"
     script = [
@@ -90,7 +95,7 @@ def test_resume_with_approval_granted_completes(tmp_path):
         model=ScriptedModel(["Deleted it."]),
         registry=_approval_registry(),
     )
-    result = fresh.resume(ckpt, approval_decisions={"delete_file": True})
+    result = fresh.resume(ckpt, approval_decisions={_pending_id(ckpt): True})
     assert result.stop_reason == "final_answer"
     assert result.answer == "Deleted it."
     tools = [m for m in result.messages if m.role == "tool"]
@@ -107,7 +112,7 @@ def test_resume_with_approval_denied_shows_model_the_denial(tmp_path):
         model=ScriptedModel(["Understood, I will not delete it."]),
         registry=_approval_registry(),
     )
-    result = fresh.resume(ckpt, approval_decisions={"delete_file": False})
+    result = fresh.resume(ckpt, approval_decisions={_pending_id(ckpt): False})
     assert result.stop_reason == "final_answer"
     tools = [m for m in result.messages if m.role == "tool"]
     assert len(tools) == 1
@@ -143,7 +148,7 @@ def test_resume_in_a_fresh_process(tmp_path):
         '    return f"deleted {path}"\n'
         "agent = Agent(model=ScriptedModel(['Deleted it.']), registry=registry)\n"
         f"result = agent.resume({str(ckpt)!r}, "
-        "approval_decisions={'delete_file': True})\n"
+        f"approval_decisions={{{_pending_id(ckpt)!r}: True}})\n"
         "print(result.stop_reason)\n"
         "print(result.answer)\n"
     )
