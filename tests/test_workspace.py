@@ -224,3 +224,59 @@ def test_search_no_matches_anywhere_includes_hint(jail):
     result = _func(registry, "search_files")("zzzqqq nonexistent")
     assert "no matches" in result
     assert "shorter" in result
+
+
+# check-then-use races ----------------------------------------------------------------
+
+
+def _swap_parent_after_resolve(monkeypatch, root, outside):
+    """Make every resolve() return a checked path, then swap the
+    already-validated ``sub`` directory for a symlink pointing outside
+    the jail — the window between the check and the use."""
+    from handwritten_agent_runtime.workspace_tools import Workspace
+
+    original = Workspace.resolve
+
+    def racing_resolve(self, requested):
+        resolved = original(self, requested)
+        sub = root / "sub"
+        if sub.is_dir() and not sub.is_symlink():
+            for child in sub.iterdir():
+                child.unlink()
+            sub.rmdir()
+            sub.symlink_to(outside, target_is_directory=True)
+        return resolved
+
+    monkeypatch.setattr(Workspace, "resolve", racing_resolve)
+
+
+@pytest.fixture
+def race(tmp_path, monkeypatch):
+    root = tmp_path / "ws"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "notes.txt").write_text("inside", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("SECRET", encoding="utf-8")
+    registry = build_workspace_registry(root, write_approval_required=False)
+    _swap_parent_after_resolve(monkeypatch, root, outside)
+    return registry, outside
+
+
+def test_write_does_not_follow_a_parent_swapped_for_a_symlink(race):
+    registry, outside = race
+    with pytest.raises(WorkspaceError):
+        _func(registry, "write_file")(path="sub/new.txt", content="pwned")
+    assert not (outside / "new.txt").exists()
+
+
+def test_read_does_not_follow_a_parent_swapped_for_a_symlink(race):
+    registry, _outside = race
+    with pytest.raises(WorkspaceError):
+        _func(registry, "read_file")(path="sub/notes.txt")
+
+
+def test_list_does_not_follow_a_dir_swapped_for_a_symlink(race):
+    registry, _outside = race
+    with pytest.raises(WorkspaceError):
+        _func(registry, "list_dir")(path="sub")

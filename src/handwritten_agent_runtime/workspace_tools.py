@@ -12,6 +12,17 @@ Read tools are marked ``read_only``; ``write_file`` is marked
 ``approval_required`` by default, tying it into the runtime's approval
 hook (read/write separation).
 
+Check-then-use races: a path that passed the check could be swapped
+for a symlink (by another process) before it is used. On platforms
+with ``dir_fd`` and ``O_NOFOLLOW`` support (Linux, macOS, the BSDs) the
+tools therefore never re-traverse the path by name: they walk the
+*resolved* path one component at a time from a descriptor of the root,
+opening each directory and the final file with ``O_NOFOLLOW``. The
+resolved path contains no symlinks, so any symlink met on the walk
+means the tree changed after the check, and the access fails. On other
+platforms (Windows) the tools fall back to plain path access, which is
+not race-safe.
+
 Guardrails: reads are size-capped (with a truncation marker), binary
 files are refused (NUL-byte detection), writes are size-capped and may
 only create or overwrite regular files whose resolved path stays
@@ -35,6 +46,8 @@ cannot wander the filesystem by accident or by prompt injection.
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 from typing import Optional
 
@@ -46,6 +59,11 @@ DEFAULT_MAX_WRITE_CHARS = 100_000
 DEFAULT_MAX_SEARCH_MATCHES = 50
 DEFAULT_MAX_SEARCH_FILE_CHARS = 200_000
 _BINARY_SNIFF_BYTES = 8192
+_FD_SAFE = (
+    os.open in os.supports_dir_fd
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+)
 
 
 class WorkspaceError(ValueError):
@@ -84,6 +102,61 @@ class Workspace:
             )
         return resolved
 
+    # -- race-safe access ------------------------------------------------------
+
+    def _walk(self, parts: tuple[str, ...], create: bool = False) -> int:
+        """Open the directory root/parts... without following symlinks."""
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in parts:
+                try:
+                    next_fd = os.open(part, flags, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create:
+                        raise
+                    os.mkdir(part, 0o777, dir_fd=fd)
+                    next_fd = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+        except OSError as exc:
+            os.close(fd)
+            raise WorkspaceError(
+                "path changed while it was being accessed, or a component "
+                f"is not a plain directory: {exc}"
+            ) from exc
+        return fd
+
+    def open_dir(self, resolved: Path) -> int:
+        """A descriptor for a resolved, jailed directory (race-safe)."""
+        return self._walk(resolved.relative_to(self.root).parts)
+
+    def open_file(self, resolved: Path, write: bool = False) -> int:
+        """A descriptor for a resolved, jailed regular file (race-safe).
+
+        ``write=True`` creates missing parent directories and opens the
+        file for writing, creating or truncating it.
+        """
+        parts = resolved.relative_to(self.root).parts
+        if not parts:
+            raise WorkspaceError("not a file: the workspace root")
+        dir_fd = self._walk(parts[:-1], create=write)
+        flags = os.O_NOFOLLOW | (
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC if write else os.O_RDONLY
+        )
+        try:
+            fd = os.open(parts[-1], flags, 0o666, dir_fd=dir_fd)
+        except OSError as exc:
+            raise WorkspaceError(
+                f"cannot open {self.display(resolved)!r} safely: {exc}"
+            ) from exc
+        finally:
+            os.close(dir_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise WorkspaceError(f"not a regular file: {self.display(resolved)!r}")
+        return fd
+
     def display(self, path: Path) -> str:
         """Render a jailed path relative to the root for tool output."""
         try:
@@ -92,15 +165,22 @@ class Workspace:
             return str(path)
 
 
+def _read_bytes(workspace: Workspace, path: Path) -> bytes:
+    if not _FD_SAFE:
+        return path.read_bytes()
+    with os.fdopen(workspace.open_file(path), "rb") as fh:
+        return fh.read()
+
+
 def _read_text_guarded(
-    path: Path, max_chars: Optional[int]
+    workspace: Workspace, path: Path, max_chars: Optional[int]
 ) -> tuple[str, bool, int]:
-    """Read a file as text with binary refusal and an optional cap.
+    """Read a jailed file as text with binary refusal and an optional cap.
 
     Returns ``(text, truncated, total_chars)``. Raises WorkspaceError
     for binary or undecodable content.
     """
-    raw = path.read_bytes()
+    raw = _read_bytes(workspace, path)
     if b"\x00" in raw[:_BINARY_SNIFF_BYTES]:
         raise WorkspaceError(f"refusing to read binary file: {path.name}")
     try:
@@ -131,14 +211,20 @@ def build_workspace_registry(
         target = workspace.resolve(path)
         if not target.is_dir():
             raise WorkspaceError(f"not a directory: {path!r}")
-        entries = sorted(target.iterdir(), key=lambda p: p.name)
+        if _FD_SAFE:
+            fd = workspace.open_dir(target)
+            try:
+                with os.scandir(fd) as it:
+                    entries = sorted(
+                        (e.name, e.is_dir()) for e in it
+                    )
+            finally:
+                os.close(fd)
+        else:
+            entries = sorted((p.name, p.is_dir()) for p in target.iterdir())
         if not entries:
             return f"{workspace.display(target)}: (empty)"
-        lines = []
-        for entry in entries:
-            suffix = "/" if entry.is_dir() else ""
-            lines.append(entry.name + suffix)
-        return "\n".join(lines)
+        return "\n".join(name + ("/" if is_dir else "") for name, is_dir in entries)
 
     @registry.tool(read_only=True)
     def read_file(path: str) -> str:
@@ -146,7 +232,9 @@ def build_workspace_registry(
         target = workspace.resolve(path)
         if not target.is_file():
             raise WorkspaceError(f"not a file: {path!r}")
-        text, truncated, total = _read_text_guarded(target, max_read_chars)
+        text, truncated, total = _read_text_guarded(
+            workspace, target, max_read_chars
+        )
         if truncated:
             text += (
                 f"\n... [truncated: file is {total} chars, "
@@ -165,11 +253,16 @@ def build_workspace_registry(
         target = workspace.resolve(path)
         if target.exists() and not target.is_file():
             raise WorkspaceError(f"not a regular file: {path!r}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Re-check after creating parents: a symlinked parent created
-        # concurrently is out of scope, but the resolved target was
-        # already verified inside the jail before this point.
-        target.write_text(content, encoding="utf-8")
+        if _FD_SAFE:
+            # walk + create parents and open the file without following
+            # symlinks, so a swap after the check cannot redirect it
+            with os.fdopen(
+                workspace.open_file(target, write=True), "w", encoding="utf-8"
+            ) as fh:
+                fh.write(content)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
         return (
             f"wrote {len(content)} chars to {workspace.display(target)}"
         )
@@ -193,7 +286,7 @@ def build_workspace_registry(
                 continue  # a symlink that escapes is invisible here
             try:
                 text, _, _ = _read_text_guarded(
-                    resolved, DEFAULT_MAX_SEARCH_FILE_CHARS
+                    workspace, resolved, DEFAULT_MAX_SEARCH_FILE_CHARS
                 )
             except (WorkspaceError, OSError):
                 continue  # binary or unreadable files are skipped
