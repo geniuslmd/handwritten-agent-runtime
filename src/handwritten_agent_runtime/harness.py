@@ -34,15 +34,18 @@ Graders (each returns pass/fail plus a human-readable reason):
   ``answer_contains`` for computed quantities: exact-string matching
   a rounded rendering like "3.11" fails a correct "3.10686")
 - ``grounding_rate`` — the fraction of the final answer's verifiable
-  claims (rail-line names, unit-anchored numbers; see
-  :mod:`handwritten_agent_runtime.grounding`) that appear in the run's tool results is at
-  least ``min_rate``; optional ``claim_types`` restricts the kinds
+  claims (unit-anchored numbers, plus names if the vocabulary has
+  name kinds; see :mod:`handwritten_agent_runtime.grounding`) that
+  are grounded in the run's tool results is at least ``min_rate``;
+  optional ``claim_types`` restricts the kinds, optional
+  ``vocabulary`` picks ``"generic"`` (default) or ``"rail"``
 - ``coverage_rate`` — the recall twin: the fraction of *required
   points* present in the final answer is at least ``min_rate``.
   Required points come from the spec's ``required`` list, or with
   ``required_from_tools: true`` they are derived from the run's tool
-  results (every rail-line name the tools returned). The failure
-  reason lists what was omitted
+  results (every name the vocabulary's name kinds find there, e.g.
+  every rail line with ``"vocabulary": "rail"``). The failure reason
+  lists what was omitted
 - ``tool_called`` — the tool was called; optional ``args`` matchers
   must all match at least one call; ``absent: true`` inverts it
 - ``max_steps`` — the run used at most ``value`` steps
@@ -100,13 +103,17 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .grounding import (
+    GENERIC,
     GroundingConfig,
+    Vocabulary,
     check_coverage,
     check_grounding,
-    required_line_names,
+    required_names,
     tool_corpus,
     tool_evidence,
+    user_texts,
 )
+from .grounding_rail import RAIL
 from .models import OllamaModel
 from .runtime import Agent, RunResult, ToolRegistry
 from .tools import build_registry, calculator
@@ -251,18 +258,31 @@ def _grade_answer_numeric(spec: dict, result: RunResult) -> GradeResult:
     )
 
 
+_VOCABULARIES: dict[str, Vocabulary] = {"generic": GENERIC, "rail": RAIL}
+
+
+def _vocabulary(spec: dict) -> Vocabulary:
+    name = spec.get("vocabulary", "generic")
+    if name not in _VOCABULARIES:
+        raise ValueError(
+            f"unknown vocabulary {name!r}; known: {sorted(_VOCABULARIES)}"
+        )
+    return _VOCABULARIES[name]
+
+
 def _grade_grounding_rate(spec: dict, result: RunResult) -> GradeResult:
     min_rate = float(spec.get("min_rate", 1.0))
-    config = GroundingConfig()
     claim_types = spec.get("claim_types")
-    if claim_types is not None:
-        config = GroundingConfig(
-            line_names="line" in claim_types,
-            fares="fare_jpy" in claim_types,
-            minutes="minutes" in claim_types,
-            distances="distance" in claim_types,
-        )
-    report = check_grounding(result.answer, tool_evidence(result.messages), config)
+    config = GroundingConfig(
+        vocabulary=_vocabulary(spec),
+        kinds=None if claim_types is None else frozenset(claim_types),
+    )
+    report = check_grounding(
+        result.answer,
+        tool_evidence(result.messages),
+        config,
+        given=user_texts(result.messages),
+    )
     data = {"rate": report.rate, "total": report.total,
             "grounded": len(report.grounded),
             "unverified": len(report.unverified)}
@@ -287,10 +307,16 @@ def _grade_grounding_rate(spec: dict, result: RunResult) -> GradeResult:
 def _grade_coverage_rate(spec: dict, result: RunResult) -> GradeResult:
     min_rate = float(spec.get("min_rate", 1.0))
     if spec.get("required_from_tools"):
-        required = required_line_names(tool_corpus(result.messages))
+        vocabulary = _vocabulary(spec)
+        if not vocabulary.names:
+            raise ValueError(
+                "required_from_tools needs a vocabulary with name kinds "
+                f"({vocabulary.name!r} has none); set \"vocabulary\""
+            )
+        required = required_names(tool_corpus(result.messages), vocabulary)
     else:
         required = [str(p) for p in spec.get("required", [])]
-    report = check_coverage(result.answer, required)
+    report = check_coverage(result.answer, required, _vocabulary(spec))
     data = {
         "rate": report.rate,
         "required": report.total,

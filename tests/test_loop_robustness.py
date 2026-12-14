@@ -70,3 +70,17 @@ def test_call_id_reused_from_an_earlier_turn_is_replaced():
     assert ids == ["c", "c~1"]
     tool_ids = [m.tool_call_id for m in result.messages if m.role == "tool"]
     assert tool_ids == ids
+
+
+def test_grounding_retry_on_the_last_step_returns_the_answer_with_its_report():
+    script = [
+        {"tool_calls": [{"name": "calculator", "arguments": {"expression": "6*7"}}]},
+        "It costs 999 JPY.",
+    ]
+    agent = Agent(model=ScriptedModel(script), registry=build_registry(), max_steps=2)
+    result = agent.run("q", grounding="retry")
+    assert result.stop_reason == "final_answer"
+    assert result.answer == "It costs 999 JPY."
+    assert result.grounding_report is not None
+    assert [c.text for c in result.grounding_report.ungrounded] == ["999 JPY"]
+    assert any(e.data.get("rewrite_skipped") for e in result.trace)

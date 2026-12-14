@@ -106,6 +106,7 @@ from .grounding import (
     check_grounding,
     tool_corpus,
     tool_evidence,
+    user_texts,
 )
 from .messages import Message, Model, ModelResponse, ToolCall
 from .registry import Tool, ToolRegistry
@@ -678,7 +679,9 @@ class Agent:
             )
 
             if not calls:
-                again = yield from self._final_answer(run, step, response.content)
+                again = yield from self._final_answer(
+                    run, step, response.content, last_step=step >= max_steps
+                )
                 if again:
                     step += 1
                     continue
@@ -846,10 +849,14 @@ class Agent:
         return view
 
     def _final_answer(
-        self, run: _RunState, step: int, content: str
+        self, run: _RunState, step: int, content: str, *, last_step: bool = False
     ) -> Generator[RunEvent, None, bool]:
         """Check a final answer. Returns True when the model gets another
-        turn (feedback was appended), False when the run has stopped."""
+        turn (feedback was appended), False when the run has stopped.
+
+        On the last step there is no turn left for a grounding rewrite:
+        the answer is returned as is, with its (failing) report.
+        """
         opts = run.opts
         parsed = None
         if opts.output_schema is not None:
@@ -906,9 +913,20 @@ class Agent:
 
         if opts.grounding != "off" or opts.required_points is not None:
             feedback = yield from self._check_quality(run, step, content)
-            if feedback is not None:
+            if feedback is not None and not last_step:
                 run.messages.append(Message(role="user", content=feedback))
                 return True
+            if feedback is not None:
+                run.trace.append(
+                    TraceEvent(
+                        "grounding_check",
+                        f"step {step}: no step left for a rewrite; the "
+                        "answer is returned with its failing report",
+                        {"rewrite_skipped": True},
+                        step=step,
+                        status="error",
+                    )
+                )
 
         yield self._stop(
             run,
@@ -935,7 +953,10 @@ class Agent:
         try:
             if opts.grounding != "off":
                 report = check_grounding(
-                    content, tool_evidence(run.messages), opts.grounding_config
+                    content,
+                    tool_evidence(run.messages),
+                    opts.grounding_config,
+                    given=user_texts(run.messages),
                 )
             if opts.required_points is not None:
                 required = (
@@ -943,7 +964,11 @@ class Agent:
                     if callable(opts.required_points)
                     else opts.required_points
                 )
-                coverage = check_coverage(content, list(required))
+                coverage = check_coverage(
+                    content,
+                    list(required),
+                    (opts.grounding_config or GroundingConfig()).vocabulary,
+                )
         except Exception as exc:
             # A failing caller-supplied hook (required_points callable,
             # grounding vocabulary) must not crash the run. The answer

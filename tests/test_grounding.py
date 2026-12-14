@@ -14,9 +14,12 @@
 
 from __future__ import annotations
 
-from handwritten_agent_runtime.grounding import check_grounding, extract_line_names
+from handwritten_agent_runtime.grounding import check_grounding
+from handwritten_agent_runtime.grounding_rail import extract_line_names, rail_config
 from handwritten_agent_runtime.models import ScriptedModel
 from handwritten_agent_runtime.runtime import Agent, ToolRegistry
+
+RAIL = rail_config()
 
 CORPUS = [
     "新宿の路線: JR山手線、東京メトロ丸ノ内線、都営大江戸線",
@@ -48,7 +51,7 @@ def test_fabricated_line_and_fare_are_flagged():
         "丸ノ内線と東京メトロ副都心線が使えます。運賃は2500円ですが、"
         "別途999円かかります。所要は16分です。"
     )
-    report = check_grounding(summary, CORPUS)
+    report = check_grounding(summary, CORPUS, RAIL)
     ungrounded = [c.text for c in report.ungrounded]
     assert "東京メトロ副都心線" in ungrounded
     assert any("999" in text for text in ungrounded)
@@ -60,7 +63,7 @@ def test_fabricated_line_and_fare_are_flagged():
 
 def test_faithful_summary_is_fully_grounded():
     summary = "丸ノ内線で16分、運賃は2500円、距離は7.78kmです。"
-    report = check_grounding(summary, CORPUS)
+    report = check_grounding(summary, CORPUS, RAIL)
     assert report.ungrounded == []
     assert report.rate == 1.0
     assert report.total == 4  # line, minutes, fare, distance
@@ -68,12 +71,12 @@ def test_faithful_summary_is_fully_grounded():
 
 def test_rounded_numbers_count_as_grounded():
     # the model rounding a returned value is not fabrication
-    report = check_grounding("距離は7.8kmです。", CORPUS)
+    report = check_grounding("距離は7.8kmです。", CORPUS, RAIL)
     assert report.ungrounded == []
 
 
 def test_report_dict_shape():
-    report = check_grounding("東京メトロ副都心線が便利です。", CORPUS)
+    report = check_grounding("東京メトロ副都心線が便利です。", CORPUS, RAIL)
     data = report.to_dict()
     assert data["total"] == 1
     assert data["grounded"] == 0
@@ -92,7 +95,7 @@ def test_grounding_warn_records_report_and_keeps_answer():
     ]
     model = ScriptedModel(script)
     agent = Agent(model=model, registry=_station_registry())
-    result = agent.run("新宿の路線は?", grounding="warn")
+    result = agent.run("新宿の路線は?", grounding="warn", grounding_config=RAIL)
     assert result.stop_reason == "final_answer"
     assert result.answer == "東京メトロ副都心線が便利です。"
     assert result.grounding_report is not None
@@ -112,7 +115,7 @@ def test_grounding_retry_rewrites_and_rechecks():
     ]
     model = ScriptedModel(script)
     agent = Agent(model=model, registry=_station_registry())
-    result = agent.run("新宿の路線は?", grounding="retry")
+    result = agent.run("新宿の路線は?", grounding="retry", grounding_config=RAIL)
     assert result.answer == "東京メトロ丸ノ内線が便利です。"
     assert result.grounding_report is not None
     assert result.grounding_report.ungrounded == []

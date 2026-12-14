@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from handwritten_agent_runtime.harness import (
     compare_suites,
     grade_run,
@@ -297,14 +299,14 @@ def test_grader_grounding_rate():
     grounded = make_result(
         answer="丸ノ内線で、運賃は2500円です。", tool_messages=tool_messages
     )
-    grade = grade_one({"type": "grounding_rate", "min_rate": 0.8}, grounded)
+    grade = grade_one({"type": "grounding_rate", "min_rate": 0.8, "vocabulary": "rail"}, grounded)
     assert grade.passed
     assert grade.data["rate"] == 1.0
     fabricated = make_result(
         answer="東京メトロ副都心線が便利で、運賃は999円です。",
         tool_messages=tool_messages,
     )
-    grade = grade_one({"type": "grounding_rate", "min_rate": 0.8}, fabricated)
+    grade = grade_one({"type": "grounding_rate", "min_rate": 0.8, "vocabulary": "rail"}, fabricated)
     assert not grade.passed
     assert "副都心線" in grade.reason
     assert grade.data["rate"] == 0.0
@@ -356,7 +358,7 @@ def test_grader_coverage_rate_derived_from_tools():
         )
     ]
     spec = {"type": "coverage_rate", "min_rate": 1.0,
-            "required_from_tools": True}
+            "required_from_tools": True, "vocabulary": "rail"}
     complete = make_result(
         answer="JR山手線、東京メトロ丸ノ内線、都営大江戸線です。",
         tool_messages=tool_messages,
@@ -369,3 +371,11 @@ def test_grader_coverage_rate_derived_from_tools():
     grade = grade_one(spec, dropped)
     assert not grade.passed
     assert grade.data["missing"] == ["都営大江戸線"]
+
+
+def test_required_from_tools_needs_a_vocabulary_with_names():
+    result = make_result(answer="x", tool_messages=[])
+    with pytest.raises(ValueError, match="name kinds"):
+        grade_one(
+            {"type": "coverage_rate", "required_from_tools": True}, result
+        )

@@ -16,11 +16,14 @@ ungrounded and never counts toward the grounding rate.
 from __future__ import annotations
 
 from handwritten_agent_runtime.grounding import (
-    GroundingConfig,
     check_coverage,
     check_grounding,
     combined_quality,
+)
+from handwritten_agent_runtime.grounding_rail import (
+    RAIL,
     extract_english_line_names,
+    rail_config,
     required_line_names,
 )
 from handwritten_agent_runtime.models import ScriptedModel
@@ -45,7 +48,7 @@ def _station_registry() -> ToolRegistry:
 
 def test_coverage_reports_present_and_missing():
     answer = "使えるのは丸ノ内線と東京都営大江戸線です。"
-    report = check_coverage(answer, LINES)
+    report = check_coverage(answer, LINES, RAIL)
     # 都営大江戸線 counts as present: it appears inside the
     # 東京都営大江戸線 variant the model wrote
     assert "東京メトロ丸ノ内線" in report.present  # via short form 丸ノ内線
@@ -75,8 +78,8 @@ def test_required_line_names_derives_from_corpus():
 
 
 def test_combined_quality_dict_shape():
-    grounding = check_grounding("副都心線が便利です。", ["丸ノ内線"])
-    coverage = check_coverage("丸ノ内線です。", ["丸ノ内線", "都営新宿線"])
+    grounding = check_grounding("副都心線が便利です。", ["丸ノ内線"], rail_config())
+    coverage = check_coverage("丸ノ内線です。", ["丸ノ内線", "都営新宿線"], RAIL)
     data = combined_quality(grounding, coverage)
     assert data["grounding_rate"] == 0.0
     assert data["coverage_rate"] == 0.5
@@ -100,7 +103,7 @@ def test_extract_english_line_names():
 
 
 def test_english_line_grounded_via_alias():
-    config = GroundingConfig(aliases={"Meguro Line": "目黒線"})
+    config = rail_config({"Meguro Line": "目黒線"})
     corpus = ["東急目黒線が使えます"]
     report = check_grounding("The Meguro Line is convenient.", corpus, config)
     assert [c.text for c in report.grounded] == ["Meguro Line"]
@@ -111,7 +114,7 @@ def test_english_line_grounded_via_alias():
 def test_english_line_alias_strips_operator_prefix():
     # the name verifies through the alias; the (wrong) operator
     # prefix is a relational error this check does not judge
-    config = GroundingConfig(aliases={"Meguro Line": "目黒線"})
+    config = rail_config({"Meguro Line": "目黒線"})
     corpus = ["東急目黒線が使えます"]
     report = check_grounding(
         "Ride the Tokyo Metro Meguro Line.", corpus, config
@@ -122,7 +125,7 @@ def test_english_line_alias_strips_operator_prefix():
 def test_english_line_with_alias_but_absent_target_is_ungrounded():
     # the recorded travel-example failure: the line is not among the
     # ones the tools returned for this station at all
-    config = GroundingConfig(aliases={"Meguro Line": "目黒線"})
+    config = rail_config({"Meguro Line": "目黒線"})
     corpus = ["新宿の路線: JR山手線、東京メトロ丸ノ内線、都営大江戸線"]
     report = check_grounding(
         "Take the Tokyo Metro Meguro Line.", corpus, config
@@ -135,7 +138,7 @@ def test_english_line_with_alias_but_absent_target_is_ungrounded():
 def test_english_line_without_alias_is_unverified_not_grounded():
     corpus = ["新宿の路線: JR山手線、東京メトロ丸ノ内線"]
     report = check_grounding(
-        "The Tsuguba Express Sengoku Line is best.", corpus
+        "The Tsuguba Express Sengoku Line is best.", corpus, rail_config()
     )
     # (name spelled as the model wrote it; no alias covers it)
     assert len(report.unverified) == 1
@@ -171,7 +174,8 @@ def test_coverage_retry_feeds_back_omissions():
     model = ScriptedModel(script)
     agent = Agent(model=model, registry=_station_registry())
     result = agent.run(
-        "新宿の路線は?", grounding="retry", required_points=LINES
+        "新宿の路線は?", grounding="retry", required_points=LINES,
+        grounding_config=rail_config(),
     )
     assert result.stop_reason == "final_answer"
     assert result.coverage_report is not None
@@ -198,7 +202,8 @@ def test_coverage_warn_records_without_rewrite():
     model = ScriptedModel(script)
     agent = Agent(model=model, registry=_station_registry())
     result = agent.run(
-        "新宿の路線は?", grounding="warn", required_points=LINES
+        "新宿の路線は?", grounding="warn", required_points=LINES,
+        grounding_config=rail_config(),
     )
     assert result.answer == "東京メトロ丸ノ内線が便利です。"
     assert result.coverage_report is not None
@@ -218,6 +223,7 @@ def test_coverage_callable_derives_required_points():
     result = agent.run(
         "新宿の路線は?",
         grounding="warn",
+        grounding_config=rail_config(),
         required_points=lambda texts: required_line_names(texts),
     )
     assert result.coverage_report is not None
@@ -238,7 +244,8 @@ def test_deletion_after_grounding_feedback_is_caught_by_coverage():
     ]
     agent = Agent(model=ScriptedModel(script), registry=_station_registry())
     result = agent.run(
-        "新宿の路線は?", grounding="retry", required_points=LINES
+        "新宿の路線は?", grounding="retry", required_points=LINES,
+        grounding_config=rail_config(),
     )
     assert result.grounding_report is not None
     assert result.grounding_report.ungrounded == []

@@ -16,7 +16,8 @@ including tool errors, e.g. the weather API rate-limiting the shared
 egress IP — is printed verbatim; nothing is dressed up.
 
 The main run uses the runtime's grounding check in "retry" mode
-(``handwritten_agent_runtime/grounding.py``): the final summary's verifiable claims
+(``handwritten_agent_runtime/grounding.py`` with the rail-line
+vocabulary plugin ``grounding_rail.py``): the final summary's verifiable claims
 (rail-line names, fares, minutes, distances) are checked against the
 tool results, and any claim that appears nowhere in them is fed back
 for one rewrite. A first version of this example let a summary ship
@@ -51,7 +52,7 @@ import os
 import sys
 from pathlib import Path
 
-from handwritten_agent_runtime.grounding import GroundingConfig, extract_line_names
+from handwritten_agent_runtime.grounding_rail import extract_line_names, rail_config
 from handwritten_agent_runtime.mcp_client import McpStdioClient, register_mcp_tools
 from handwritten_agent_runtime.models import OllamaModel
 from handwritten_agent_runtime.runtime import Agent, ToolRegistry, format_trace
@@ -196,7 +197,7 @@ def main() -> int:
             QUESTION,
             system_prompt=SYSTEM_PROMPT,
             grounding="retry",
-            grounding_config=GroundingConfig(aliases=LINE_ALIASES),
+            grounding_config=rail_config(LINE_ALIASES),
             required_points=_required_lines,
         )
         print(format_trace(result.trace))
