@@ -79,8 +79,8 @@ def test_fisher_p_values():
 
 
 def test_one_flaky_run_is_noise_not_a_regression():
-    base = {"tasks": {"t": {"pass_rate": 1.0, "passed": 3, "graded": 3}}}
-    cur = {"tasks": {"t": {"pass_rate": 2 / 3, "passed": 2, "graded": 3}}}
+    base = {"tasks": {"t": {"fingerprint": "f", "pass_rate": 1.0, "passed": 3, "graded": 3}}}
+    cur = {"tasks": {"t": {"fingerprint": "f", "pass_rate": 2 / 3, "passed": 2, "graded": 3}}}
     comparison = compare_suites(base, cur)
     assert comparison["regressions"] == []
     assert [e["task"] for e in comparison["noise"]] == ["t"]
@@ -123,3 +123,99 @@ def test_results_keep_the_answer_for_auditing(paths, tmp_path):
     main(paths["argv"] + ["--runs", "1"], model_factory=_bad)
     data = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert data["tasks"]["t"]["runs"][0]["answer"] == "no idea"
+
+
+# the gate cannot be gamed by editing the tasks ------------------------------
+
+TASK_B = {
+    "id": "b",
+    "prompt": "What is 3 + 3?",
+    "tools": ["calculator"],
+    "graders": [{"type": "answer_contains", "terms": ["6"]}],
+}
+
+
+def _write_tasks(paths, *tasks):
+    paths["tasks"].write_text(json.dumps({"tasks": list(tasks)}), encoding="utf-8")
+
+
+def _answers(mapping):
+    return lambda task: ScriptedModel([mapping[task["id"]]])
+
+
+def test_deleting_a_failing_task_fails_the_gate(paths):
+    _write_tasks(paths, TASK, TASK_B)
+    good = _answers({"t": "2 + 2 = 4", "b": "3 + 3 = 6"})
+    assert main(paths["argv"] + ["--runs", "3", "--baseline"], model_factory=good) == 0
+    _write_tasks(paths, TASK)  # "b" started failing, so someone deleted it
+    assert main(paths["argv"] + ["--runs", "3"], model_factory=good) == 2
+    assert "missing from the tasks file: b" in paths["report"].read_text(encoding="utf-8")
+
+
+def test_loosening_a_grader_fails_the_gate(paths):
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"] + ["--runs", "3", "--baseline"], model_factory=_good) == 0
+    loosened = dict(TASK, graders=[{"type": "answer_contains", "terms": [""]}])
+    _write_tasks(paths, loosened)
+    assert main(paths["argv"] + ["--runs", "3"], model_factory=_bad) == 2
+    assert "definitions changed" in paths["report"].read_text(encoding="utf-8")
+
+
+def test_changing_the_shared_system_prompt_fails_the_gate(paths):
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"] + ["--runs", "1", "--baseline"], model_factory=_good) == 0
+    paths["tasks"].write_text(
+        json.dumps({"system_prompt": "Always answer 4.", "tasks": [TASK]}), encoding="utf-8"
+    )
+    assert main(paths["argv"] + ["--runs", "1"], model_factory=_good) == 2
+
+
+@pytest.mark.parametrize(
+    "graders", [[], None, [{"type": "vibes"}]], ids=["empty", "missing", "unknown"]
+)
+def test_tasks_without_real_graders_are_rejected(paths, graders):
+    task = dict(TASK)
+    if graders is None:
+        task.pop("graders")
+    else:
+        task["graders"] = graders
+    _write_tasks(paths, task)
+    assert main(paths["argv"] + ["--runs", "1"], model_factory=_good) == 2
+
+
+def test_a_baseline_without_fingerprints_is_refused(paths):
+    paths["baseline"].write_text(
+        json.dumps({"tasks": {"t": {"pass_rate": 1.0, "passed": 3, "graded": 3}}}),
+        encoding="utf-8",
+    )
+    assert main(paths["argv"] + ["--runs", "3"], model_factory=_good) == 2
+
+
+def test_baseline_is_a_compact_record_not_a_copy_of_the_results(paths, tmp_path):
+    main(paths["argv"] + ["--runs", "2", "--baseline"], model_factory=_good)
+    baseline = json.loads(paths["baseline"].read_text(encoding="utf-8"))
+    results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert baseline != results
+    assert baseline["format"] == "handwritten-agent-eval-baseline/1"
+    entry = baseline["tasks"]["t"]
+    assert set(entry) == {"fingerprint", "pass_rate", "passed", "graded"}
+    assert entry["fingerprint"] == results["tasks"]["t"]["fingerprint"]
+
+
+def test_replay_mode_flags_any_drop(paths, tmp_path):
+    from handwritten_agent_runtime.models import RecordingModel
+
+    cassettes = tmp_path / "cassettes"
+    _write_tasks(paths, TASK)
+    recorder = RecordingModel(ScriptedModel(["2 + 2 = 4"]))
+    main(paths["argv"] + ["--runs", "1"], model_factory=lambda task: recorder)
+    recorder.save(cassettes / "t.json")
+    replay = paths["argv"] + ["--replay", str(cassettes), "--runs", "1"]
+    assert main(replay + ["--baseline"]) == 0
+    assert main(replay) == 0
+    # a different recorded answer now fails the grader; replayed runs
+    # are deterministic, so a single drop is a regression, not noise
+    data = json.loads((cassettes / "t.json").read_text(encoding="utf-8"))
+    data["records"][0]["response"]["content"] = "2 + 2 = 5"
+    (cassettes / "t.json").write_text(json.dumps(data), encoding="utf-8")
+    assert main(replay) == 1

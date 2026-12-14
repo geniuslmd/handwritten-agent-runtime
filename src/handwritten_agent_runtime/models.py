@@ -74,12 +74,20 @@ class RecordingModel:
                       "response": {"content": ..., "tool_calls": [...]}}]}
 
     Messages are stored in :meth:`Message.to_dict` shape, so a
-    cassette round-trips exactly through :class:`ReplayModel`.
+    cassette round-trips exactly through :class:`ReplayModel`. An
+    optional ``meta`` dict (for example ``{"source": "scripted"}``) is
+    saved alongside, so a cassette says where its responses came from.
     """
 
-    def __init__(self, inner: Model, path: Optional[Union[str, Path]] = None) -> None:
+    def __init__(
+        self,
+        inner: Model,
+        path: Optional[Union[str, Path]] = None,
+        meta: Optional[dict[str, Any]] = None,
+    ) -> None:
         self.inner = inner
         self.path = Path(path) if path is not None else None
+        self.meta = dict(meta or {})
         self.records: list[dict[str, Any]] = []
 
     def complete(
@@ -100,7 +108,11 @@ class RecordingModel:
         return response
 
     def cassette(self) -> dict[str, Any]:
-        return {"version": CASSETTE_VERSION, "records": self.records}
+        data: dict[str, Any] = {"version": CASSETTE_VERSION}
+        if self.meta:
+            data["meta"] = self.meta
+        data["records"] = self.records
+        return data
 
     def save(self, path: Union[str, Path]) -> None:
         target = Path(path)
@@ -137,6 +149,7 @@ class ReplayModel:
                 f"unsupported cassette version: {data.get('version')!r}"
             )
         self._records: list[dict[str, Any]] = list(data.get("records", []))
+        self.meta: dict[str, Any] = dict(data.get("meta") or {})
         self.strict = strict
         self._index = 0
 

@@ -68,25 +68,41 @@ The report also carries each task's average *estimated* token usage
 calls) — an accounting signal, not billing data.
 
 Baseline gate: ``handwritten-agent-eval --baseline`` (or ``python -m
-handwritten_agent_runtime.harness --baseline``) snapshots the
-current results to ``eval/baseline.json``. A normal run compares
-against the baseline and exits with:
+handwritten_agent_runtime.harness --baseline``) snapshots the current
+run to ``eval/baseline.json``. The baseline is a compact record, not a
+copy of the results file: per task, the pass counts and a SHA-256
+fingerprint of the task definition (prompt, tools, step budget,
+graders, system prompt; see :func:`task_fingerprint`). The per-run
+details stay in the results file. A normal run compares against the
+baseline and exits with:
 
-- ``2`` — the run is not evidence of anything: no run was graded at
-  all, the share of infrastructure failures exceeds
-  ``--max-infra-rate`` (default 0.2), or a task the baseline measured
-  has no graded run now. (A suite where Ollama was down must not
-  "pass" with "no regressions".) ``--baseline`` refuses to snapshot
-  such a run, too.
+- ``2`` — the comparison is not evidence of anything: the tasks file
+  is invalid (a task with no graders, an unknown grader type, a
+  duplicate id), no run was graded at all, the share of
+  infrastructure failures exceeds ``--max-infra-rate`` (default 0.2),
+  a task the baseline measured has no graded run now, a baseline task
+  is missing from the tasks file, a task's definition differs from
+  the one the baseline was taken with, or the baseline has no
+  fingerprints. Deleting a failing task or loosening its grader
+  therefore cannot turn a red gate green. ``--baseline`` refuses to
+  snapshot an invalid run, too.
 - ``1`` — a statistically significant regression: a one-sided Fisher
   exact test on passed/graded counts gives ``p <= --alpha`` (default
   0.05) for a task, or for all common tasks pooled. Pass-rate drops
   that are not significant are reported as noise and do not fail the
-  gate: with 3 runs per task, a single flaky run (3/3 -> 2/3, p=0.5)
-  is not a regression, and only 3/3 -> 0/3 (p=0.05) is. The report
-  states the smallest detectable drop for the run count used; raise
-  ``--runs`` for a more sensitive gate.
+  gate. The test has little power at small run counts: with 3 runs
+  per task a single-task drop is flagged only at 3/3 -> 0/3, and the
+  pooled test needs a drop of several tasks; the report states the
+  smallest detectable drop for the run count used. Raise ``--runs``
+  for a more sensitive gate.
 - ``0`` — otherwise.
+
+``--replay DIR`` runs the suite against recorded cassettes
+(``DIR/<task id>.json``) instead of a model. Replayed runs are
+deterministic, so every pass-count drop is a regression, and a
+runtime change that alters what the model would be sent (messages,
+tool specs) fails strict replay as an infrastructure error. CI runs
+this against the scripted cassettes in ``eval/scripted/``.
 
 Without a baseline the run still works and the report says so.
 """
@@ -94,6 +110,7 @@ Without a baseline the run still works and the report says so.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -114,7 +131,7 @@ from .grounding import (
     user_texts,
 )
 from .grounding_rail import RAIL
-from .models import OllamaModel
+from .models import OllamaModel, ReplayModel
 from .runtime import Agent, RunResult, ToolRegistry
 from .tools import build_registry, calculator
 
@@ -497,6 +514,8 @@ class RunRecord:
 class TaskResult:
     task_id: str
     runs: list[RunRecord] = field(default_factory=list)
+    # task_fingerprint() of the definition these runs were graded under
+    fingerprint: str = ""
 
     @property
     def graded_runs(self) -> int:
@@ -581,6 +600,7 @@ class SuiteResult:
             "runs_per_task": self.runs_per_task,
             "tasks": {
                 t.task_id: {
+                    "fingerprint": t.fingerprint,
                     "pass_rate": t.pass_rate,
                     "passed": t.passed_runs,
                     "graded": t.graded_runs,
@@ -631,7 +651,10 @@ def run_suite(
         created_at=datetime.now(timezone.utc).isoformat(),
     )
     for task in tasks:
-        task_result = TaskResult(task_id=str(task.get("id", "?")))
+        task_result = TaskResult(
+            task_id=str(task.get("id", "?")),
+            fingerprint=task_fingerprint(task, system_prompt),
+        )
         registry = _registry_for(task)
         for run_no in range(1, runs + 1):
             try:
@@ -706,9 +729,56 @@ def run_suite(
 # ---------------------------------------------------------------------------
 
 
-def save_baseline(suite: SuiteResult, path: str | Path) -> None:
+BASELINE_FORMAT = "handwritten-agent-eval-baseline/1"
+
+
+def task_fingerprint(task: dict, system_prompt: Optional[str] = None) -> str:
+    """SHA-256 of everything that defines a task: prompt, tools, step
+    budget, graders and the system prompt it runs with.
+
+    The baseline stores it per task; a task whose definition changed
+    since the baseline (a loosened grader, an edited prompt) cannot be
+    compared against it.
+    """
+    effective = dict(task)
+    effective["system_prompt"] = task.get("system_prompt", system_prompt)
+    canonical = json.dumps(
+        effective, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def make_baseline(suite: SuiteResult, *, deterministic: bool = False) -> dict[str, Any]:
+    """The baseline record of a suite run.
+
+    Deliberately not the results file: it keeps only what the gate
+    compares — per-task fingerprint and pass counts — plus where it
+    came from. The per-run details stay in the results file.
+    """
+    return {
+        "format": BASELINE_FORMAT,
+        "model": suite.model_label,
+        "created_at": suite.created_at,
+        "runs_per_task": suite.runs_per_task,
+        "deterministic": deterministic,
+        "tasks": {
+            t.task_id: {
+                "fingerprint": t.fingerprint,
+                "pass_rate": t.pass_rate,
+                "passed": t.passed_runs,
+                "graded": t.graded_runs,
+            }
+            for t in suite.tasks
+        },
+    }
+
+
+def save_baseline(
+    suite: SuiteResult, path: str | Path, *, deterministic: bool = False
+) -> None:
     Path(path).write_text(
-        json.dumps(suite.to_dict(), ensure_ascii=False, indent=2),
+        json.dumps(make_baseline(suite, deterministic=deterministic),
+                   ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -759,6 +829,7 @@ def compare_suites(
     baseline: dict[str, Any],
     current: dict[str, Any],
     alpha: float = 0.05,
+    deterministic: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Compare per-task pass counts against a baseline.
 
@@ -766,13 +837,20 @@ def compare_suites(
     (:func:`fisher_drop_p_value`) gives ``p <= alpha``; smaller drops
     are listed under ``noise``. The same test runs on the pass counts
     pooled over all tasks present in both (``suite_regression``).
+    With ``deterministic=True`` (replayed runs, where run-to-run noise
+    cannot exist) every drop is a regression.
+
     Tasks measured in the baseline but with no graded run now are
-    listed under ``unmeasured``: their regression status is unknown.
+    listed under ``unmeasured``; tasks whose fingerprint differs from
+    the baseline's (or that the baseline has no fingerprint for) under
+    ``changed_tasks``; baseline tasks missing now under
+    ``removed_tasks``. All three make a comparison meaningless.
     """
     regressions: list[dict[str, Any]] = []
     improvements: list[dict[str, Any]] = []
     noise: list[dict[str, Any]] = []
     unmeasured: list[dict[str, Any]] = []
+    changed_tasks: list[dict[str, Any]] = []
     new_tasks: list[dict[str, Any]] = []
     removed_tasks: list[dict[str, Any]] = []
     base_tasks = baseline.get("tasks", {})
@@ -783,6 +861,11 @@ def compare_suites(
             new_tasks.append({"task": task_id, "current": cur.get("pass_rate")})
             continue
         base = base_tasks[task_id]
+        if not base.get("fingerprint") or base.get("fingerprint") != cur.get(
+            "fingerprint"
+        ):
+            changed_tasks.append({"task": task_id, "baseline": base.get("pass_rate")})
+            continue
         base_rate = base.get("pass_rate")
         cur_rate = cur.get("pass_rate")
         if base_rate is None:
@@ -802,7 +885,8 @@ def compare_suites(
         }
         if cur_rate < base_rate:
             entry["p_value"] = fisher_drop_p_value(bp, bg, cp, cg)
-            (regressions if entry["p_value"] <= alpha else noise).append(entry)
+            significant = deterministic or entry["p_value"] <= alpha
+            (regressions if significant else noise).append(entry)
         elif cur_rate > base_rate:
             entry["p_value"] = fisher_drop_p_value(cp, cg, bp, bg)
             (improvements if entry["p_value"] <= alpha else noise).append(entry)
@@ -832,6 +916,7 @@ def compare_suites(
         "improvements": improvements,
         "noise": noise,
         "unmeasured": unmeasured,
+        "changed_tasks": changed_tasks,
         "new_tasks": new_tasks,
         "removed_tasks": removed_tasks,
     }
@@ -869,6 +954,7 @@ def render_report(
     baseline_note: Optional[str] = None,
     alpha: float = 0.05,
     gate_notes: Optional[list[str]] = None,
+    deterministic: bool = False,
 ) -> str:
     detectable = min_detectable_drop(suite.runs_per_task, alpha)
     lines = [
@@ -930,7 +1016,13 @@ def render_report(
         if baseline_note:
             lines.append(baseline_note)
             lines.append("")
-        lines.append(
+        if deterministic:
+            lines.append(
+                "Replayed runs are deterministic: every pass-count drop "
+                "is a regression (no significance test)."
+            )
+        else:
+            lines.append(
             f"Changes are tested with a one-sided Fisher exact test at "
             f"alpha={alpha}. "
             + (
@@ -943,7 +1035,7 @@ def render_report(
                 "single-task drop can be significant; only the pooled "
                 "suite-level test can flag a regression."
             )
-        )
+            )
         lines.append("")
 
         def change(entry: dict[str, Any]) -> str:
@@ -975,7 +1067,12 @@ def render_report(
         for entry in comparison["new_tasks"]:
             lines.append(f"- new task (no baseline): {entry['task']}")
         for entry in comparison["removed_tasks"]:
-            lines.append(f"- removed task: {entry['task']}")
+            lines.append(f"- removed task (in the baseline, not run now): {entry['task']}")
+        for entry in comparison.get("changed_tasks", []):
+            lines.append(
+                f"- changed task (definition differs from the baseline; "
+                f"not compared): {entry['task']}"
+            )
     lines.append("")
     return "\n".join(lines)
 
@@ -985,12 +1082,66 @@ def render_report(
 # ---------------------------------------------------------------------------
 
 
+def validate_tasks(tasks: list[dict]) -> list[str]:
+    """Problems that make a tasks file unusable (empty when it is fine).
+
+    Every task needs a unique non-empty string ``id``, a string
+    ``prompt`` and a non-empty list of graders of known types: a task
+    with no graders would "pass" every run.
+    """
+    problems: list[str] = []
+    if not tasks:
+        problems.append("the tasks file has no tasks")
+    seen: set[str] = set()
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict):
+            problems.append(f"task #{index + 1} is not an object")
+            continue
+        task_id = task.get("id")
+        where = f"task {task_id!r}" if task_id else f"task #{index + 1}"
+        if not isinstance(task_id, str) or not task_id:
+            problems.append(f"{where}: missing or empty 'id'")
+        elif task_id in seen:
+            problems.append(f"{where}: duplicate id")
+        else:
+            seen.add(task_id)
+        if not isinstance(task.get("prompt"), str):
+            problems.append(f"{where}: missing 'prompt'")
+        graders = task.get("graders")
+        if not isinstance(graders, list) or not graders:
+            problems.append(f"{where}: no graders (it would pass every run)")
+            continue
+        for spec in graders:
+            kind = spec.get("type") if isinstance(spec, dict) else None
+            if kind not in _GRADERS:
+                problems.append(f"{where}: unknown grader type {kind!r}")
+    return problems
+
+
 def load_tasks(path: str | Path) -> tuple[list[dict], Optional[str]]:
     """Load a tasks file; returns (tasks, shared system prompt)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if isinstance(data, list):
         return data, None
     return list(data.get("tasks", [])), data.get("system_prompt")
+
+
+def _replay_factory(directory: Path) -> Callable[[dict], Any]:
+    """One fresh strict ReplayModel per run, from ``<dir>/<task id>.json``."""
+
+    def factory(task: dict) -> Any:
+        return ReplayModel(directory / f"{task.get('id')}.json")
+
+    return factory
+
+
+def _cassette_source(directory: Path) -> str:
+    """The ``meta.source`` the cassettes in ``directory`` declare."""
+    sources = set()
+    for path in sorted(directory.glob("*.json")):
+        meta = json.loads(path.read_text(encoding="utf-8")).get("meta") or {}
+        sources.add(str(meta.get("source", "unlabelled")))
+    return "+".join(sorted(sources)) or "empty"
 
 
 def main(
@@ -1007,6 +1158,12 @@ def main(
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--model", default="qwen2.5:3b-instruct",
                         help="Ollama model name")
+    parser.add_argument(
+        "--replay", metavar="DIR",
+        help="replay recorded cassettes (DIR/<task id>.json) instead of "
+        "calling a model; runs are deterministic, so any pass-count drop "
+        "is a regression",
+    )
     parser.add_argument("--report", default="eval/report.md")
     parser.add_argument(
         "--results", default="eval/harness_results.json"
@@ -1032,7 +1189,17 @@ def main(
     args = parser.parse_args(argv)
 
     tasks, system_prompt = load_tasks(args.tasks)
-    if model_factory is None:
+    task_problems = validate_tasks(tasks)
+    if task_problems:
+        print("INVALID TASKS FILE: " + "; ".join(task_problems))
+        return 2
+    deterministic = False
+    if args.replay:
+        replay_dir = Path(args.replay)
+        model_factory = _replay_factory(replay_dir)
+        model_label = f"replay of {_cassette_source(replay_dir)} cassettes ({replay_dir})"
+        deterministic = True
+    elif model_factory is None:
         model_factory = lambda task: OllamaModel(model=args.model)  # noqa: E731
         model_label = f"ollama/{args.model}"
     else:
@@ -1065,7 +1232,7 @@ def main(
             Path(args.report).write_text(report, encoding="utf-8")
             print("INVALID RUN, baseline not saved: " + "; ".join(problems))
             return 2
-        save_baseline(suite, baseline_path)
+        save_baseline(suite, baseline_path, deterministic=deterministic)
         report = render_report(
             suite,
             comparison=None,
@@ -1097,16 +1264,26 @@ def main(
         print("no baseline found; comparison skipped")
         return 0
 
-    comparison = compare_suites(
-        load_baseline(baseline_path), current, alpha=args.alpha
-    )
-    if comparison["unmeasured"]:
+    baseline = load_baseline(baseline_path)
+    if baseline.get("format") != BASELINE_FORMAT:
         problems.append(
-            "tasks measured in the baseline have no graded run now: "
-            + ", ".join(e["task"] for e in comparison["unmeasured"])
+            f"{baseline_path} is not a {BASELINE_FORMAT} baseline (it has no "
+            "task fingerprints); re-create it with --baseline"
         )
+    comparison = compare_suites(
+        baseline, current, alpha=args.alpha, deterministic=deterministic
+    )
+    for key, text in (
+        ("unmeasured", "tasks measured in the baseline have no graded run now"),
+        ("changed_tasks", "task definitions changed since the baseline "
+         "(re-create it with --baseline)"),
+        ("removed_tasks", "tasks in the baseline are missing from the tasks file"),
+    ):
+        if comparison[key]:
+            problems.append(f"{text}: " + ", ".join(e["task"] for e in comparison[key]))
     report = render_report(
-        suite, comparison=comparison, alpha=args.alpha, gate_notes=problems
+        suite, comparison=comparison, alpha=args.alpha, gate_notes=problems,
+        deterministic=deterministic,
     )
     Path(args.report).write_text(report, encoding="utf-8")
     if problems:
