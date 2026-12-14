@@ -52,7 +52,8 @@ scratch with the standard library only:
   :class:`Usage` (model calls, *estimated* prompt/completion tokens,
   wall clock). ``run(..., max_tokens_est=N)`` stops the run with
   ``budget_exceeded`` — checkpointed like ``max_steps`` — once the
-  running estimate crosses N before a model call.
+  running estimate crosses N before a model call. ``max_duration_s``
+  is the wall-clock counterpart, checked at the same point.
 
 Design rules that have not changed:
 
@@ -73,7 +74,7 @@ Design rules that have not changed:
   failing after the bounded retries), ``awaiting_approval`` (only in
   checkpoint mode, see :class:`Agent`), ``output_validation_failed``
   (only when an output schema was given), or ``budget_exceeded``
-  (only when a token budget was given).
+  (only when a token or wall-clock budget was given).
 """
 
 from __future__ import annotations
@@ -754,6 +755,7 @@ class Agent:
         enum_bindings: Optional[dict[str, EnumExtractor]] = None,
         required_points: RequiredPoints = None,
         max_tokens_est: Optional[int] = None,
+        max_duration_s: Optional[float] = None,
     ) -> RunResult:
         """Run to completion. Built on top of :meth:`run_events`.
 
@@ -769,6 +771,10 @@ class Agent:
         omissions are fed back only in grounding ``retry`` mode).
         ``max_tokens_est`` stops the run as ``budget_exceeded`` once
         the estimated token total crosses it before a model call.
+        ``max_duration_s`` is a wall-clock budget for this call: once
+        it has elapsed, the run stops as ``budget_exceeded`` before
+        its next model call (an in-flight model or tool call is not
+        interrupted).
         """
         result: Optional[RunResult] = None
         for event in self.run_events(
@@ -780,6 +786,7 @@ class Agent:
             enum_bindings=enum_bindings,
             required_points=required_points,
             max_tokens_est=max_tokens_est,
+            max_duration_s=max_duration_s,
         ):
             if on_event is not None:
                 on_event(event)
@@ -798,6 +805,7 @@ class Agent:
         enum_bindings: Optional[dict[str, EnumExtractor]] = None,
         required_points: RequiredPoints = None,
         max_tokens_est: Optional[int] = None,
+        max_duration_s: Optional[float] = None,
     ) -> Iterator[RunEvent]:
         """Run the loop, yielding structured events as they happen."""
         if grounding not in ("off", "warn", "retry"):
@@ -823,6 +831,7 @@ class Agent:
             required_points=required_points,
             max_tokens_est=max_tokens_est,
             usage=Usage(),
+            max_duration_s=max_duration_s,
         )
 
     def resume(
@@ -837,6 +846,7 @@ class Agent:
         enum_bindings: Optional[dict[str, EnumExtractor]] = None,
         required_points: RequiredPoints = None,
         max_tokens_est: Optional[int] = None,
+        max_duration_s: Optional[float] = None,
     ) -> RunResult:
         """Continue a checkpointed run. Built on :meth:`resume_events`.
 
@@ -861,6 +871,7 @@ class Agent:
             enum_bindings=enum_bindings,
             required_points=required_points,
             max_tokens_est=max_tokens_est,
+            max_duration_s=max_duration_s,
         ):
             if on_event is not None:
                 on_event(event)
@@ -880,6 +891,7 @@ class Agent:
         enum_bindings: Optional[dict[str, EnumExtractor]] = None,
         required_points: RequiredPoints = None,
         max_tokens_est: Optional[int] = None,
+        max_duration_s: Optional[float] = None,
     ) -> Iterator[RunEvent]:
         """Continue a checkpointed run, yielding events.
 
@@ -990,6 +1002,7 @@ class Agent:
             required_points=required_points,
             max_tokens_est=max_tokens_est,
             usage=usage,
+            max_duration_s=max_duration_s,
         )
 
     # -- the loop itself -----------------------------------------------------
@@ -1008,6 +1021,7 @@ class Agent:
         required_points: RequiredPoints = None,
         max_tokens_est: Optional[int] = None,
         usage: Optional[Usage] = None,
+        max_duration_s: Optional[float] = None,
     ) -> Iterator[RunEvent]:
         """Run model/tool steps from ``start_step`` to ``max_steps``.
 
@@ -1023,6 +1037,8 @@ class Agent:
             usage = Usage()
         drive_started = time.perf_counter()
         duration_base = usage.duration_ms
+        if max_duration_s is not None and not max_duration_s > 0:
+            raise ValueError("max_duration_s must be > 0")
 
         def stamp_duration() -> None:
             usage.duration_ms = round(
@@ -1037,21 +1053,37 @@ class Agent:
             # with zero calls there is nothing to stop *from*. After
             # that, once the running estimate has crossed the budget,
             # the run stops instead of spending another call.
+            budget_detail: Optional[str] = None
+            budget_kind = ""
             if (
                 max_tokens_est is not None
                 and usage.model_calls >= 1
                 and usage.total_tokens_est >= max_tokens_est
             ):
+                budget_kind = "tokens_est"
+                budget_detail = (
+                    f"step {step}: estimated token total "
+                    f"{usage.total_tokens_est} reached budget "
+                    f"{max_tokens_est} before the model call; stopping"
+                )
+            elif (
+                max_duration_s is not None
+                and time.perf_counter() - drive_started >= max_duration_s
+            ):
+                budget_kind = "duration_s"
+                budget_detail = (
+                    f"step {step}: wall-clock budget of {max_duration_s}s "
+                    "elapsed before the model call; stopping"
+                )
+            if budget_detail is not None:
                 stamp_duration()
                 trace.append(
                     TraceEvent(
                         "stop",
-                        f"step {step}: estimated token total "
-                        f"{usage.total_tokens_est} reached budget "
-                        f"{max_tokens_est} before the model call; "
-                        "stopping",
+                        budget_detail,
                         {
                             "stop_reason": "budget_exceeded",
+                            "budget": budget_kind,
                             "usage": usage.to_dict(),
                         },
                         step=step,

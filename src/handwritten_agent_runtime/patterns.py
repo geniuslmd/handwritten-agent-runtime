@@ -599,6 +599,7 @@ def make_delegate_tool(
     allowed_tools: list[str],
     max_steps: int = 6,
     tool_timeout_s: float = 10.0,
+    timeout_s: float = 300.0,
     name: str = "delegate_task",
     system_prompt: Optional[str] = None,
     recorder: Optional[list] = None,
@@ -614,15 +615,32 @@ def make_delegate_tool(
     raises, which the parent loop converts into an error tool message —
     the parent survives.
 
+    Timeouts: a child run is many model and tool calls long, so the
+    delegate tool carries its own ``timeout_s`` (default 300s) instead
+    of inheriting the parent's per-call ``tool_timeout_s``.
+    ``tool_timeout_s`` applies to the *child's* tool calls. The child
+    also gets ``timeout_s`` as its wall-clock budget, so when the
+    parent stops waiting, the child stops itself before its next model
+    call (``budget_exceeded``) rather than running on in the
+    background until ``max_steps``; at most its in-flight step
+    finishes.
+
+    The tool is ``read_only`` only if every delegated tool is, so the
+    parent's timeout bookkeeping treats a delegation that can write as
+    side-effecting.
+
     ``recorder``, when given, collects each child's
     :class:`~handwritten_agent_runtime.runtime.RunResult` for inspection and testing.
     """
+    if not timeout_s > 0:
+        raise ValueError("timeout_s must be > 0")
     subset = ToolRegistry()
     for tool_name in allowed_tools:
         tool = registry.get(tool_name)
         if tool is None:
             raise ValueError(f"cannot delegate unknown tool: {tool_name!r}")
         subset.register_tool(tool)
+    all_read_only = all(subset.get(n).read_only for n in subset.names())
 
     def delegate_task(task: str) -> dict:
         """Delegate a self-contained subtask to a sub-agent and return its final answer."""
@@ -632,7 +650,9 @@ def make_delegate_tool(
             max_steps=max_steps,
             tool_timeout_s=tool_timeout_s,
         )
-        result = child.run(task, system_prompt=system_prompt)
+        result = child.run(
+            task, system_prompt=system_prompt, max_duration_s=timeout_s
+        )
         if recorder is not None:
             recorder.append(result)
         if result.stop_reason != "final_answer" or result.answer is None:
@@ -662,6 +682,8 @@ def make_delegate_tool(
             "required": ["task"],
         },
         func=delegate_task,
+        read_only=all_read_only,
+        timeout_s=timeout_s,
     )
 
 

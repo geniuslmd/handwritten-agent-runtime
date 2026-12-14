@@ -8,6 +8,8 @@ tool-subset enforcement, child failure surfacing).
 
 from __future__ import annotations
 
+import time
+
 from handwritten_agent_runtime.models import AlwaysToolModel, ScriptedModel
 from handwritten_agent_runtime.patterns import EvaluatorOptimizer, PlanExecutor, make_delegate_tool
 from handwritten_agent_runtime.runtime import Agent
@@ -276,3 +278,89 @@ def test_delegation_child_failure_surfaces_as_tool_error():
     assert tools[0].is_error is True
     assert "did not complete" in tools[0].content
     assert recorder[0].stop_reason == "max_steps"
+
+
+class _SlowModel:
+    """Wraps a model and sleeps before every completion."""
+
+    def __init__(self, inner, delay_s: float) -> None:
+        self.inner = inner
+        self.delay_s = delay_s
+        self.calls = 0
+
+    def complete(self, messages, tool_specs):
+        self.calls += 1
+        time.sleep(self.delay_s)
+        return self.inner.complete(messages, tool_specs)
+
+
+def test_delegation_is_not_bound_by_the_parents_tool_timeout():
+    """A child run is several model calls long; it must not inherit the
+    parent's per-tool timeout (meant for single tool calls)."""
+    recorder: list = []
+    child_model = _SlowModel(
+        ScriptedModel(
+            [
+                {"tool_calls": [{"name": "calculator",
+                                 "arguments": {"expression": "2+2"}}]},
+                "child says 4",
+            ]
+        ),
+        delay_s=0.3,
+    )
+    registry = build_registry()
+    registry.register_tool(
+        make_delegate_tool(
+            model=child_model,
+            registry=build_registry(),
+            allowed_tools=["calculator"],
+            recorder=recorder,
+        )
+    )
+    parent_model = ScriptedModel(
+        [
+            {"tool_calls": [{"name": "delegate_task", "arguments": {"task": "2+2"}}]},
+            "parent final",
+        ]
+    )
+    # the parent's default tool timeout is far shorter than the child run
+    result = Agent(
+        model=parent_model, registry=registry, tool_timeout_s=0.2
+    ).run("delegate")
+    tools = tool_messages(result)
+    assert tools[0].is_error is False, tools[0].content
+    assert tools[0].content == "child says 4"
+
+
+def test_timed_out_child_stops_at_its_next_step():
+    """When the delegation's own timeout fires, the child must stop
+    instead of running on in the background until max_steps."""
+    recorder: list = []
+    child_model = _SlowModel(AlwaysToolModel(), delay_s=0.15)
+    registry = build_registry()
+    registry.register_tool(
+        make_delegate_tool(
+            model=child_model,
+            registry=build_registry(),
+            allowed_tools=["calculator"],
+            max_steps=50,
+            timeout_s=0.5,
+            recorder=recorder,
+        )
+    )
+    parent_model = ScriptedModel(
+        [
+            {"tool_calls": [{"name": "delegate_task", "arguments": {"task": "loop"}}]},
+            "parent final",
+        ]
+    )
+    result = Agent(model=parent_model, registry=registry).run("delegate")
+    tools = tool_messages(result)
+    assert tools[0].is_error and "timed out" in tools[0].content
+    deadline = time.monotonic() + 5
+    while not recorder and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert recorder, "the child never stopped"
+    child = recorder[0]
+    assert child.stop_reason == "budget_exceeded"
+    assert child.steps < 10
