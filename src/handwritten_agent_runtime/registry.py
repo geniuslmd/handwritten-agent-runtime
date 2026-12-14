@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, get_type_hints
 
 # --------------------------------------------------------------------------
@@ -35,7 +35,15 @@ def _annotation_to_schema(annotation: Any) -> dict[str, Any]:
     return {"type": "string"}
 
 
-def _type_matches(value: Any, expected: str) -> bool:
+_KNOWN_TYPES = frozenset(
+    {"string", "integer", "number", "boolean", "array", "object", "null"}
+)
+
+
+def _type_matches(value: Any, expected: Any) -> bool:
+    """JSON-schema ``type`` check; a list of types is a union."""
+    if isinstance(expected, list):
+        return any(_type_matches(value, t) for t in expected)
     if expected == "string":
         return isinstance(value, str)
     if expected == "integer":
@@ -48,7 +56,71 @@ def _type_matches(value: Any, expected: str) -> bool:
         return isinstance(value, list)
     if expected == "object":
         return isinstance(value, dict)
-    return True
+    if expected == "null":
+        return value is None
+    return True  # a type name outside JSON Schema's core set: not checked
+
+
+def _keyword_names(func: Callable[..., Any]) -> Optional[frozenset[str]]:
+    """Names ``func`` accepts as keywords, or None if it accepts any."""
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return None  # no introspectable signature: let the call decide
+    if any(p.kind is p.VAR_KEYWORD for p in params):
+        return None
+    return frozenset(
+        p.name
+        for p in params
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    )
+
+
+def _check_subschema(where: str, schema: Any) -> None:
+    if isinstance(schema, bool):
+        return  # true = any value, false = no value
+    if not isinstance(schema, dict):
+        raise ValueError(
+            f"{where} must be an object or a boolean, got {type(schema).__name__}"
+        )
+    expected = schema.get("type")
+    if expected is None or isinstance(expected, str):
+        return
+    if isinstance(expected, list) and all(isinstance(t, str) for t in expected):
+        return
+    raise ValueError(f"{where}: 'type' must be a string or a list of strings")
+
+
+def check_parameters_schema(schema: Any) -> None:
+    """Raise ``ValueError`` unless ``schema`` has the shape the argument
+    check relies on.
+
+    Accepted: an object schema (``"type"`` absent or ``"object"``) whose
+    ``properties`` maps names to object or boolean subschemas, whose
+    ``required`` is a list of strings, and whose ``additionalProperties``
+    is a boolean or an object subschema. Each subschema's ``type`` may
+    be a string or a list of strings. Other keywords are allowed and
+    ignored: the argument check enforces ``required``, property
+    ``type`` and ``additionalProperties``, nothing more (no ``enum``,
+    ranges, patterns or nested object checks).
+    """
+    if not isinstance(schema, dict):
+        raise ValueError(
+            f"parameters schema must be an object, got {type(schema).__name__}"
+        )
+    if schema.get("type", "object") != "object":
+        raise ValueError("parameters schema must have type 'object'")
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict):
+        raise ValueError("'properties' must be an object")
+    for name, sub in properties.items():
+        _check_subschema(f"property {name!r}", sub)
+    required = schema.get("required", [])
+    if not isinstance(required, list) or not all(
+        isinstance(r, str) for r in required
+    ):
+        raise ValueError("'required' must be a list of strings")
+    _check_subschema("'additionalProperties'", schema.get("additionalProperties", True))
 
 
 @dataclass
@@ -73,10 +145,15 @@ class Tool:
     approval_required: bool = False
     read_only: bool = False
     timeout_s: Optional[float] = None
+    _keyword_names: Optional[frozenset[str]] = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self.timeout_s is not None and not self.timeout_s > 0:
             raise ValueError("timeout_s must be > 0 (or None for the default)")
+        check_parameters_schema(self.parameters)
+        self._keyword_names = _keyword_names(self.func)
 
     def spec(self) -> dict[str, Any]:
         return {
@@ -88,20 +165,39 @@ class Tool:
         }
 
     def validate(self, arguments: dict[str, Any]) -> Optional[str]:
-        """Return an error string, or None if the arguments are acceptable."""
+        """Return an error string, or None if the arguments are acceptable.
+
+        Enforces ``required``, each property's ``type`` (unions
+        included), boolean subschemas and ``additionalProperties``
+        (absent means allowed, as in JSON Schema). An argument the
+        function itself cannot accept (no such parameter and no
+        ``**kwargs``) is rejected here too, before any call. See
+        :func:`check_parameters_schema` for what is not checked.
+        """
         if not isinstance(arguments, dict):
             return "arguments must be a JSON object"
         props: dict[str, Any] = self.parameters.get("properties", {})
+        extra: Any = self.parameters.get("additionalProperties", True)
         for required in self.parameters.get("required", []):
             if required not in arguments:
                 return f"missing required argument: {required}"
         for key, value in arguments.items():
-            if key not in props:
-                return f"unknown argument: {key}"
-            expected = props[key].get("type")
+            if key in props:
+                sub = props[key]
+                if sub is False:
+                    return f"argument {key!r} is not allowed"
+            else:
+                sub = extra
+                if sub is False or (
+                    self._keyword_names is not None
+                    and key not in self._keyword_names
+                ):
+                    return f"unknown argument: {key}"
+            expected = sub.get("type") if isinstance(sub, dict) else None
             if expected and not _type_matches(value, expected):
                 return (
-                    f"argument {key!r} must be of type {expected}, "
+                    f"argument {key!r} must be of type "
+                    f"{' or '.join(expected) if isinstance(expected, list) else expected}, "
                     f"got {type(value).__name__}"
                 )
         return None
@@ -205,4 +301,4 @@ class ToolRegistry:
         return [self._tools[name].spec() for name in self.names()]
 
 
-__all__ = ["Tool", "ToolRegistry"]
+__all__ = ["Tool", "ToolRegistry", "check_parameters_schema"]

@@ -310,7 +310,12 @@ def register_mcp_tools(
 
     Returns the registered (prefixed) tool names. Each tool's
     server-provided ``inputSchema`` becomes the runtime's validation
-    schema unchanged.
+    schema unchanged, after a shape check
+    (:func:`~handwritten_agent_runtime.registry.check_parameters_schema`):
+    a malformed schema raises :class:`McpError` and nothing from this
+    server is registered. Descriptions are passed to the model as-is;
+    they are untrusted text (prompt injection is possible), which is
+    one more reason the approval gate is on by default.
 
     Safe defaults, because the tool list comes from another process:
 
@@ -361,8 +366,8 @@ def register_mcp_tools(
 
             return call
 
-        planned.append(
-            Tool(
+        try:
+            tool = Tool(
                 name=local_name,
                 description=str(spec.get("description") or server_name),
                 parameters=spec.get(
@@ -372,7 +377,11 @@ def register_mcp_tools(
                 approval_required=approval_required
                 and server_name not in trusted,
             )
-        )
+        except ValueError as exc:
+            raise McpError(
+                f"MCP tool {server_name!r} has an invalid inputSchema: {exc}"
+            ) from exc
+        planned.append(tool)
     for tool in planned:
         registry.register_tool(tool)
     return [tool.name for tool in planned]
