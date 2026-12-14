@@ -60,6 +60,14 @@ Design rules that have not changed:
 - Tool failures never crash the loop. Validation errors, exceptions,
   timeouts and approval denials are returned to the model as tool
   messages with ``is_error=True`` so the model can react.
+- Timeouts are reported honestly. A Python thread cannot be killed, so
+  a tool call that exceeds its timeout is *abandoned, not cancelled*:
+  it keeps running on a daemon thread (which does not keep the
+  interpreter alive at exit) and its side effects may still happen.
+  The model is told exactly that, and an identical retry of a
+  timed-out call to a tool that is not ``read_only`` is refused for
+  the lifetime of the :class:`Agent`, so a retry cannot repeat the
+  side effect.
 - The loop ends in a documented stopped state, never an exception:
   ``final_answer``, ``max_steps``, ``model_error`` (the model kept
   failing after the bounded retries), ``awaiting_approval`` (only in
@@ -73,6 +81,7 @@ from __future__ import annotations
 import concurrent.futures
 import inspect
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -239,7 +248,8 @@ class Tool:
     """A registered tool: callable plus its spec.
 
     ``approval_required`` tools are not executed until the agent's
-    approval callback consents (see :class:`Agent`).
+    approval callback consents (see :class:`Agent`). ``timeout_s``
+    overrides the agent's default ``tool_timeout_s`` for this tool.
 
     A tool function may return either a plain value (serialized as the
     tool result) or a dict of exactly ``{"content": ..., "trace_data":
@@ -254,6 +264,11 @@ class Tool:
     func: Callable[..., Any]
     approval_required: bool = False
     read_only: bool = False
+    timeout_s: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.timeout_s is not None and not self.timeout_s > 0:
+            raise ValueError("timeout_s must be > 0 (or None for the default)")
 
     def spec(self) -> dict[str, Any]:
         return {
@@ -303,6 +318,7 @@ class ToolRegistry:
         *,
         approval_required: bool = False,
         read_only: bool = False,
+        timeout_s: Optional[float] = None,
     ) -> Callable[..., Any]:
         """Register a function as a tool.
 
@@ -310,7 +326,10 @@ class ToolRegistry:
         (``@registry.tool(approval_required=True)``). The JSON-schema-style
         spec is generated from the function's type hints and docstring.
         ``read_only`` marks tools that never mutate anything (a
-        read/write separation hint for callers and policies).
+        read/write separation hint for callers and policies; it also
+        decides whether a timed-out call may be retried, see
+        :class:`Agent`). ``timeout_s`` overrides the agent's default
+        tool timeout for this tool.
         """
 
         def register(f: Callable[..., Any]) -> Callable[..., Any]:
@@ -346,6 +365,7 @@ class ToolRegistry:
                     func=f,
                     approval_required=approval_required,
                     read_only=read_only,
+                    timeout_s=timeout_s,
                 )
             )
             return f
@@ -619,6 +639,51 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
 ApprovalCallback = Callable[[ToolCall], bool]
 
 
+class _ToolWorker:
+    """One tool call running on its own daemon thread.
+
+    Python threads cannot be cancelled, so the runtime keeps a handle on
+    the worker to report what eventually happened to it.
+    """
+
+    def __init__(self, tool: Tool, arguments: dict[str, Any]) -> None:
+        self.tool = tool
+        self.arguments = arguments
+        self.done = threading.Event()
+        self.value: Any = None
+        self.error: Optional[BaseException] = None
+
+    def run(self) -> None:
+        try:
+            self.value = self.tool.func(**self.arguments)
+        except BaseException as exc:  # reported, never re-raised here
+            self.error = exc
+        finally:
+            self.done.set()
+
+    def status(self) -> str:
+        if not self.done.is_set():
+            return "is still running"
+        if self.error is not None:
+            return (
+                "finished late with an error "
+                f"({type(self.error).__name__}: {self.error})"
+            )
+        text = self.value if isinstance(self.value, str) else repr(self.value)
+        return f"finished late; its result was: {text[:200]}"
+
+
+class _ToolTimeout(Exception):
+    def __init__(self, call: _ToolWorker, timeout_s: float) -> None:
+        super().__init__(f"timed out after {timeout_s}s")
+        self.call = call
+        self.timeout_s = timeout_s
+
+
+def _call_key(name: str, arguments: dict[str, Any]) -> str:
+    return name + ":" + json.dumps(arguments, sort_keys=True, default=str)
+
+
 class Agent:
     """The hand-written agent loop, with the 2025-era harness pieces.
 
@@ -629,6 +694,16 @@ class Agent:
     with ``stop_reason == "awaiting_approval"``, writes a checkpoint, and
     waits for :meth:`resume` to supply the decisions. Without either,
     approval-required calls are denied (the v1 behaviour).
+
+    Timeout semantics: each tool call runs on its own daemon thread and
+    is awaited for the tool's ``timeout_s`` (default ``tool_timeout_s``).
+    On timeout the model receives an error saying the call was *not*
+    cancelled and may still be running. The call is remembered, and an
+    identical call (same tool, same arguments) to a tool that is not
+    ``read_only`` is refused — with whatever is known about the
+    original's outcome — for the lifetime of this Agent instance.
+    Daemon threads do not block interpreter exit; a call still running
+    at exit is killed abruptly, mid-operation.
     """
 
     def __init__(
@@ -662,6 +737,9 @@ class Agent:
         self.output_validation_retries = output_validation_retries
         self._pending_retry_events: list[RunEvent] = []
         self._durations: dict[tuple[int, str], float] = {}
+        # Timed-out calls to non-read-only tools, by (tool, arguments).
+        self._abandoned: dict[str, _ToolWorker] = {}
+        self._abandoned_lock = threading.Lock()
 
     # -- public API --------------------------------------------------------
 
@@ -1718,11 +1796,35 @@ class Agent:
         if error is not None:
             return fail(f"error: invalid arguments for {call.name}: {error}")
 
+        key = _call_key(call.name, call.arguments)
+        if not tool.read_only:
+            with self._abandoned_lock:
+                earlier = self._abandoned.get(key)
+            if earlier is not None:
+                return fail(
+                    f"error: not executed. An identical call to {call.name} "
+                    "timed out earlier and was not cancelled; it "
+                    f"{earlier.status()}. Running it again could repeat "
+                    "its side effects, so identical retries of a timed-out "
+                    "call to a tool that is not read-only are refused. "
+                    "Check the outcome another way or report it."
+                )
+
         try:
             value = self._call_with_timeout(tool, call.arguments)
-        except concurrent.futures.TimeoutError:
+        except _ToolTimeout as timeout:
+            if not tool.read_only:
+                with self._abandoned_lock:
+                    self._abandoned[key] = timeout.call
+            retry_note = (
+                "" if tool.read_only
+                else " An identical retry of this call will be refused."
+            )
             return fail(
-                f"error: tool {call.name} timed out after {self.tool_timeout_s}s"
+                f"error: tool {call.name} timed out after "
+                f"{timeout.timeout_s}s. The call was not cancelled: it may "
+                "still be running, and its side effects may still happen."
+                + retry_note
             )
         except Exception as exc:  # tool bugs must not crash the loop
             return fail(f"error: tool {call.name} raised {type(exc).__name__}: {exc}")
@@ -1768,15 +1870,26 @@ class Agent:
         return finish(Message(role="tool", content=content, tool_call_id=call.id))
 
     def _call_with_timeout(self, tool: Tool, arguments: dict[str, Any]) -> Any:
-        # A fresh single-worker executor per call keeps this dependency-free;
-        # on timeout the worker thread is abandoned (daemon) and the error is
-        # reported to the model instead of blocking the loop.
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = executor.submit(tool.func, **arguments)
-        try:
-            return future.result(timeout=self.tool_timeout_s)
-        finally:
-            executor.shutdown(wait=False)
+        """Run ``tool`` on a daemon thread and wait up to its timeout.
+
+        A daemon thread rather than a ThreadPoolExecutor worker:
+        executor workers are joined at interpreter exit, so one stuck
+        call would keep the whole process alive. On timeout the thread
+        is abandoned — not cancelled; Python has no way to do that —
+        and :class:`_ToolTimeout` carries its handle so the caller can
+        report it and refuse identical retries.
+        """
+        timeout = tool.timeout_s if tool.timeout_s is not None else self.tool_timeout_s
+        call = _ToolWorker(tool, arguments)
+        worker = threading.Thread(
+            target=call.run, name=f"tool-{tool.name}", daemon=True
+        )
+        worker.start()
+        if not call.done.wait(timeout):
+            raise _ToolTimeout(call, timeout)
+        if call.error is not None:
+            raise call.error
+        return call.value
 
 
 def format_trace(trace: list[TraceEvent]) -> str:
