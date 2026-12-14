@@ -23,7 +23,9 @@ means the tree changed after the check, and the access fails. On other
 platforms (Windows) the tools fall back to plain path access, which is
 not race-safe.
 
-Guardrails: reads are size-capped (with a truncation marker), binary
+Guardrails: reads are size-capped — only the first ``4 * max_chars +
+4`` bytes of a file are ever read, and the result carries a truncation
+marker — binary
 files are refused (NUL-byte detection), writes are size-capped and may
 only create or overwrite regular files whose resolved path stays
 inside the jail.
@@ -46,6 +48,7 @@ cannot wander the filesystem by accident or by prompt injection.
 
 from __future__ import annotations
 
+import codecs
 import os
 import stat
 from pathlib import Path
@@ -165,33 +168,45 @@ class Workspace:
             return str(path)
 
 
-def _read_bytes(workspace: Workspace, path: Path) -> bytes:
-    if not _FD_SAFE:
-        return path.read_bytes()
-    with os.fdopen(workspace.open_file(path), "rb") as fh:
-        return fh.read()
+def _read_head(workspace: Workspace, path: Path, max_bytes: int) -> tuple[bytes, int]:
+    """At most ``max_bytes`` from the start of a jailed file, plus the
+    file's size in bytes. Never reads more than asked for."""
+    if _FD_SAFE:
+        fh = os.fdopen(workspace.open_file(path), "rb")
+    else:
+        fh = open(path, "rb")
+    with fh:
+        size = os.fstat(fh.fileno()).st_size
+        return fh.read(max_bytes), size
 
 
 def _read_text_guarded(
-    workspace: Workspace, path: Path, max_chars: Optional[int]
+    workspace: Workspace, path: Path, max_chars: int
 ) -> tuple[str, bool, int]:
-    """Read a jailed file as text with binary refusal and an optional cap.
+    """Read a jailed file as text with binary refusal and a size cap.
 
-    Returns ``(text, truncated, total_chars)``. Raises WorkspaceError
+    Reads at most ``4 * max_chars + 4`` bytes (a UTF-8 character is at
+    most four bytes), so a huge file costs no more than a small one.
+    Returns ``(text, truncated, size_in_bytes)``. Raises WorkspaceError
     for binary or undecodable content.
     """
-    raw = _read_bytes(workspace, path)
+    limit = max(4 * max_chars + 4, _BINARY_SNIFF_BYTES)
+    raw, size = _read_head(workspace, path, limit + 1)
     if b"\x00" in raw[:_BINARY_SNIFF_BYTES]:
         raise WorkspaceError(f"refusing to read binary file: {path.name}")
+    complete = len(raw) <= limit
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        text = raw.decode("utf-8")
+        # A cut-off read may end inside a multi-byte character; the
+        # incremental decoder holds that tail back instead of failing.
+        text = decoder.decode(raw[:limit], final=complete)
     except UnicodeDecodeError as exc:
         raise WorkspaceError(
             f"refusing to read non-UTF-8 file: {path.name} ({exc})"
         ) from exc
-    if max_chars is not None and len(text) > max_chars:
-        return text[:max_chars], True, len(text)
-    return text, False, len(text)
+    if len(text) > max_chars:
+        return text[:max_chars], True, size
+    return text, not complete, size
 
 
 def build_workspace_registry(
@@ -237,8 +252,8 @@ def build_workspace_registry(
         )
         if truncated:
             text += (
-                f"\n... [truncated: file is {total} chars, "
-                f"showing the first {max_read_chars}]"
+                f"\n... [truncated: file is {total} bytes, "
+                f"showing the first {max_read_chars} characters]"
             )
         return text
 

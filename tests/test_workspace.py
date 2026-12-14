@@ -130,7 +130,7 @@ def test_oversized_read_is_truncated_with_marker(jail):
     registry = build_workspace_registry(jail, max_read_chars=100)
     text = _func(registry, "read_file")("big.txt")
     assert "[truncated" in text
-    assert "5000 chars" in text
+    assert "5000 bytes" in text
     assert len(text) < 400
 
 
@@ -280,3 +280,31 @@ def test_list_does_not_follow_a_dir_swapped_for_a_symlink(race):
     registry, _outside = race
     with pytest.raises(WorkspaceError):
         _func(registry, "list_dir")(path="sub")
+
+
+def test_read_file_reads_only_a_bounded_prefix_of_a_huge_file(tmp_path):
+    """The cap must bound the bytes read, not just the text returned."""
+    import tracemalloc
+
+    big = tmp_path / "big.txt"
+    with open(big, "wb") as fh:
+        fh.write(b"line of text\n" * 1000)
+        fh.truncate(64 * 1024 * 1024)  # sparse: 64 MB on paper, cheap on disk
+    registry = build_workspace_registry(tmp_path, max_read_chars=100)
+    read_file = registry.get("read_file").func
+    tracemalloc.start()
+    try:
+        text = read_file("big.txt")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 * 1024 * 1024
+    assert text.startswith("line of text\n")
+    assert f"file is {64 * 1024 * 1024} bytes" in text
+
+
+def test_read_file_cap_does_not_split_multibyte_characters(tmp_path):
+    (tmp_path / "jp.txt").write_text("あ" * 50, encoding="utf-8")
+    registry = build_workspace_registry(tmp_path, max_read_chars=10)
+    text = registry.get("read_file").func("jp.txt")
+    assert text.startswith("あ" * 10 + "\n... [truncated")
