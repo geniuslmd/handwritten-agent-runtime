@@ -69,6 +69,36 @@ def _call_key(name: str, arguments: dict[str, Any]) -> str:
     return name + ":" + json.dumps(arguments, sort_keys=True, default=str)
 
 
+def _render_result(value: Any) -> tuple[str, dict[str, Any]]:
+    """A tool's return value as tool-message text plus extra span data.
+
+    A tool may return ``{"content": ..., "trace_data": {...}}`` to
+    attach metadata to its trace span (sub-agent delegation reports the
+    child's step count and usage this way). Any other value is used
+    as-is when it is a string and JSON-serialized otherwise. Raises
+    ``TypeError``/``ValueError`` for values that cannot be serialized.
+    """
+    extra: dict[str, Any] = {}
+    if (
+        isinstance(value, dict)
+        and "content" in value
+        and set(value) <= {"content", "trace_data"}
+    ):
+        trace_data = value.get("trace_data") or {}
+        if not isinstance(trace_data, dict):
+            raise TypeError(
+                f"trace_data must be a dict, got {type(trace_data).__name__}"
+            )
+        extra = dict(trace_data)
+        value = value["content"]
+    if isinstance(value, str):
+        return value, extra
+    try:
+        return json.dumps(value, ensure_ascii=False), extra
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"the result is not JSON-serializable ({exc})") from exc
+
+
 class ToolExecutor:
     """Runs one model turn's tool calls and turns them into tool messages.
 
@@ -261,7 +291,13 @@ class ToolExecutor:
                 f"Available tools: {', '.join(self.registry.names())}"
             )
 
-        error = tool.validate(call.arguments)
+        try:
+            error = tool.validate(call.arguments)
+        except Exception as exc:  # a broken validator is a tool bug too
+            return fail(
+                f"error: could not validate arguments for {call.name}: "
+                f"{type(exc).__name__}: {exc}"
+            )
         if error is not None:
             return fail(f"error: invalid arguments for {call.name}: {error}")
 
@@ -280,7 +316,7 @@ class ToolExecutor:
                 )
 
         try:
-            value = self._call_with_timeout(tool, call.arguments)
+            worker = self._call_with_timeout(tool, call.arguments)
         except _ToolTimeout as timeout:
             if not tool.read_only:
                 with self._abandoned_lock:
@@ -295,26 +331,21 @@ class ToolExecutor:
                 "still be running, and its side effects may still happen."
                 + retry_note
             )
-        except Exception as exc:  # tool bugs must not crash the loop
+        if worker.error is not None:
+            # Any BaseException, SystemExit and KeyboardInterrupt
+            # included: it was raised by the tool on its own thread and
+            # is the tool's failure, not a request to stop the host.
+            exc = worker.error
             return fail(f"error: tool {call.name} raised {type(exc).__name__}: {exc}")
 
-        # A tool may return {"content": ..., "trace_data": {...}} to
-        # attach metadata to its trace span (used by sub-agent
-        # delegation to report the child's step count). Any other dict
-        # is JSON-serialized as the result, as before.
-        extra_span_data: dict[str, Any] = {}
-        if (
-            isinstance(value, dict)
-            and "content" in value
-            and set(value) <= {"content", "trace_data"}
-        ):
-            extra_span_data = dict(value.get("trace_data") or {})
-            value = value["content"]
-
-        if isinstance(value, str):
-            content = value
-        else:
-            content = json.dumps(value, ensure_ascii=False)
+        try:
+            content, extra_span_data = _render_result(worker.value)
+        except Exception as exc:
+            return fail(
+                f"error: tool {call.name} ran, but its result could not be "
+                f"used: {exc}. Tools must return a string or "
+                "JSON-serializable data."
+            )
 
         truncated = False
         if len(content) > self.max_tool_result_chars:
@@ -338,7 +369,9 @@ class ToolExecutor:
         )
         return finish(Message(role="tool", content=content, tool_call_id=call.id))
 
-    def _call_with_timeout(self, tool: Tool, arguments: dict[str, Any]) -> Any:
+    def _call_with_timeout(
+        self, tool: Tool, arguments: dict[str, Any]
+    ) -> _ToolWorker:
         """Run ``tool`` on a daemon thread and wait up to its timeout.
 
         A daemon thread rather than a ThreadPoolExecutor worker:
@@ -346,7 +379,8 @@ class ToolExecutor:
         call would keep the whole process alive. On timeout the thread
         is abandoned — not cancelled; Python has no way to do that —
         and :class:`_ToolTimeout` carries its handle so the caller can
-        report it and refuse identical retries.
+        report it and refuse identical retries. A finished call is
+        returned as its worker; nothing the tool raised is re-raised.
         """
         timeout = tool.timeout_s if tool.timeout_s is not None else self.tool_timeout_s
         call = _ToolWorker(tool, arguments)
@@ -356,9 +390,7 @@ class ToolExecutor:
         worker.start()
         if not call.done.wait(timeout):
             raise _ToolTimeout(call, timeout)
-        if call.error is not None:
-            raise call.error
-        return call.value
+        return call
 
 
 __all__ = ["ApprovalCallback", "ToolExecutor"]
