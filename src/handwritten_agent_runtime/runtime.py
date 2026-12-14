@@ -15,9 +15,11 @@ scratch with the standard library only:
 - **Approval hook (human-in-the-loop)** — tools marked
   ``approval_required`` need an approval callback's consent before they
   execute; the default is *deny*.
-- **Context policy** — a pluggable hook runs before each model call; the
-  bundled policy trims the oldest non-system messages when an estimated
-  token budget is exceeded.
+- **Context policy** — a pluggable hook shapes what the model sees on
+  each call; the bundled policy keeps the system prompt, the task and a
+  contiguous recent tail (tool calls stay with their results) when an
+  estimated token budget is exceeded. The run's own history is never
+  trimmed.
 - **Guardrails** — oversized tool results are truncated with a marker;
   transient model errors are retried with bounded backoff.
 - **Structured trace** — every step is recorded with timing and status,
@@ -405,10 +407,14 @@ class ToolRegistry:
 
 @runtime_checkable
 class ContextPolicy(Protocol):
-    """Hook that may rewrite the message list before each model call."""
+    """Hook that decides what the model sees before each model call.
+
+    It receives a copy of the full history and returns the view for the
+    next model call; the agent's history itself is never replaced.
+    """
 
     def apply(self, messages: list[Message]) -> tuple[list[Message], int]:
-        """Return ``(messages, dropped_count)``."""
+        """Return ``(messages_for_the_model, dropped_count)``."""
         ...
 
 
@@ -427,13 +433,26 @@ def estimate_tokens(messages: list[Message]) -> int:
 
 
 class TokenBudgetContextPolicy:
-    """Trim the oldest non-system messages when over an estimated budget.
+    """Trim old history when the conversation exceeds an estimated budget.
 
-    System messages are never dropped. Messages are dropped oldest-first
-    until the estimate fits; the caller records the drop in the trace.
-    Note this can separate a tool message from the assistant message that
-    requested it — acceptable for a minimal runtime, and the trim is
-    always visible in the trace.
+    The result is always a well-formed conversation:
+
+    - System messages and the first user message (the task) are pinned
+      and never dropped.
+    - The rest is kept as a *contiguous* most-recent tail: walking back
+      from the newest message, older messages are kept until the next
+      one does not fit, and everything before that point is dropped.
+      (Skipping one large message to keep older ones would leave a gap
+      the model cannot see.)
+    - An assistant message that requested tool calls and the tool
+      results answering it form one unit, kept or dropped together, so
+      no call loses its result and no result is orphaned.
+    - The newest unit is always kept, even when it alone exceeds the
+      budget: the model must see the latest results to make progress.
+      The budget is therefore a target, not a hard limit.
+
+    The policy only shapes what the *model* sees for one call; the
+    agent's own history is not modified (see :class:`Agent`).
     """
 
     def __init__(self, max_estimated_tokens: int = 4000) -> None:
@@ -444,23 +463,42 @@ class TokenBudgetContextPolicy:
     def apply(self, messages: list[Message]) -> tuple[list[Message], int]:
         if estimate_tokens(messages) <= self.max_estimated_tokens:
             return messages, 0
-        kept: list[Message] = []
-        dropped = 0
-        # walk from the newest backwards, keeping system messages always
-        budget_left = self.max_estimated_tokens
-        tail: list[Message] = []
-        for m in reversed(messages):
-            if m.role == "system":
+        pinned = {i for i, m in enumerate(messages) if m.role == "system"}
+        first_user = next(
+            (i for i, m in enumerate(messages) if m.role == "user"), None
+        )
+        if first_user is not None:
+            pinned.add(first_user)
+
+        # Group the unpinned messages into units: an assistant message
+        # plus the tool results that follow it, or a single message.
+        units: list[list[int]] = []
+        for i, m in enumerate(messages):
+            if i in pinned:
                 continue
-            cost = estimate_tokens([m])
-            if cost <= budget_left:
-                tail.append(m)
-                budget_left -= cost
+            if (
+                m.role == "tool"
+                and units
+                and messages[units[-1][0]].role == "assistant"
+                and messages[units[-1][0]].tool_calls
+            ):
+                units[-1].append(i)
             else:
-                dropped += 1
-        tail.reverse()
-        kept = [m for m in messages if m.role == "system"] + tail
-        return kept, dropped
+                units.append([i])
+
+        def cost(indices: list[int]) -> int:
+            return estimate_tokens([messages[i] for i in indices])
+
+        budget_left = self.max_estimated_tokens - cost(sorted(pinned))
+        kept = set(pinned)
+        for n, unit in enumerate(reversed(units)):
+            unit_cost = cost(unit)
+            if n > 0 and unit_cost > budget_left:
+                break  # contiguous tail: stop at the first misfit
+            kept.update(unit)
+            budget_left -= unit_cost
+        result = [m for i, m in enumerate(messages) if i in kept]
+        return result, len(messages) - len(result)
 
 
 # --------------------------------------------------------------------------
@@ -1118,8 +1156,12 @@ class Agent:
                 )
                 return
             # --- context policy hook (before each model call) ---
+            # The policy shapes the model's *view* only. ``messages``
+            # stays the full history: grounding, dynamic enums, the
+            # checkpoint and RunResult.messages all read it.
+            view = messages
             if self.context_policy is not None:
-                messages, dropped = self.context_policy.apply(messages)
+                view, dropped = self.context_policy.apply(list(messages))
                 if dropped:
                     trace.append(
                         TraceEvent(
@@ -1143,10 +1185,10 @@ class Agent:
             trace.append(
                 TraceEvent("model_call", f"step {step}: calling model", step=step)
             )
-            prompt_est = estimate_tokens(messages)
+            prompt_est = estimate_tokens(view)
             started = time.perf_counter()
             try:
-                response = self._complete_with_retry(messages, specs, step, trace)
+                response = self._complete_with_retry(view, specs, step, trace)
             except Exception as exc:
                 duration = (time.perf_counter() - started) * 1000
                 usage.model_calls += 1
