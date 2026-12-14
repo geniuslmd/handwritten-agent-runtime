@@ -38,13 +38,13 @@ def tool_messages(result):
 def _slow_registry() -> ToolRegistry:
     registry = ToolRegistry()
 
-    @registry.tool
+    @registry.tool(read_only=True)
     def slow_add(a: int, b: int) -> str:
         """Slow addition (sleeps 0.4s)."""
         time.sleep(0.4)
         return str(a + b)
 
-    @registry.tool
+    @registry.tool(read_only=True)
     def fast_shout(text: str) -> str:
         """Fast upper-casing (sleeps 0.05s)."""
         time.sleep(0.05)

@@ -23,6 +23,8 @@ from .trace import RunEvent, TraceEvent
 
 ApprovalCallback = Callable[[ToolCall], bool]
 
+TOOL_CONCURRENCY = ("read_only", "all", "none")
+
 
 class _ToolWorker:
     """One tool call running on its own daemon thread.
@@ -73,8 +75,11 @@ def _render_result(value: Any) -> tuple[str, dict[str, Any]]:
     """A tool's return value as tool-message text plus extra span data.
 
     A tool may return ``{"content": ..., "trace_data": {...}}`` to
-    attach metadata to its trace span (sub-agent delegation reports the
-    child's step count and usage this way). Any other value is used
+    attach metadata to its trace span. A ``"usage"`` entry in
+    ``trace_data`` (a :class:`~handwritten_agent_runtime.runtime.Usage`
+    dict) is also added to the parent run's usage: sub-agent delegation
+    reports the child's model calls and tokens this way, so they count
+    against the parent's budget. Any other value is used
     as-is when it is a string and JSON-serialized otherwise. Raises
     ``TypeError``/``ValueError`` for values that cannot be serialized.
     """
@@ -113,12 +118,21 @@ class ToolExecutor:
         tool_timeout_s: float,
         approval_callback: Optional[ApprovalCallback],
         max_tool_result_chars: int,
+        tool_concurrency: str = "read_only",
     ) -> None:
+        if tool_concurrency not in TOOL_CONCURRENCY:
+            raise ValueError(
+                f"tool_concurrency must be one of {TOOL_CONCURRENCY}, "
+                f"got {tool_concurrency!r}"
+            )
         self.registry = registry
+        self.tool_concurrency = tool_concurrency
         self.tool_timeout_s = tool_timeout_s
         self.approval_callback = approval_callback
         self.max_tool_result_chars = max_tool_result_chars
         self._durations: dict[tuple[int, str], float] = {}
+        # Usage reported by tools that run models (sub-agent delegation).
+        self._usage: dict[tuple[int, str], dict[str, Any]] = {}
         # Timed-out calls to non-read-only tools, by (tool, arguments).
         self._abandoned: dict[str, _ToolWorker] = {}
         self._abandoned_lock = threading.Lock()
@@ -130,13 +144,20 @@ class ToolExecutor:
         trace: list[TraceEvent],
         decisions: Optional[dict[str, bool]] = None,
     ) -> Iterator[tuple[RunEvent, Optional[Message]]]:
-        """Execute one turn's tool calls concurrently.
+        """Execute one turn's tool calls.
+
+        Concurrency follows ``tool_concurrency``: with "read_only" (the
+        default) consecutive calls to ``read_only`` tools run
+        concurrently, and every other call runs alone, in request order
+        — a write never overlaps another call. "all" runs the whole
+        turn concurrently; "none" runs it strictly one call at a time.
 
         Yields ``(event, message_or_None)`` pairs: progress events first
         (in request order), then one event per finished call together with
-        its tool message, also in request order. ``decisions`` (used when
-        resuming a checkpoint) supplies out-of-band approval verdicts,
-        keyed by call id.
+        its tool message, also in request order. A finished call's event
+        carries ``data["usage"]`` when the tool reported model usage.
+        ``decisions`` (used when resuming a checkpoint) supplies
+        out-of-band approval verdicts, keyed by call id.
         """
         outcomes: dict[int, Message] = {}
         runnable: list[tuple[int, ToolCall]] = []
@@ -172,30 +193,57 @@ class ToolExecutor:
                     continue
             runnable.append((idx, call))
 
-        if runnable:
+        for group in self._groups(runnable):
+            if len(group) == 1:
+                idx, call = group[0]
+                outcomes[idx] = self._execute(call, step, trace)
+                continue
             with concurrent.futures.ThreadPoolExecutor(
-                max_workers=len(runnable)
+                max_workers=len(group)
             ) as pool:
                 futures = {
                     idx: pool.submit(self._execute, call, step, trace)
-                    for idx, call in runnable
+                    for idx, call in group
                 }
-                for idx, _call in runnable:
+                for idx, _call in group:
                     outcomes[idx] = futures[idx].result()
 
         for idx, call in enumerate(calls):
             msg = outcomes[idx]
             span = self._durations.pop((step, call.id), None)
+            usage = self._usage.pop((step, call.id), None)
             yield (
                 RunEvent(
                     "tool_failed" if msg.is_error else "tool_finished",
                     step=step,
                     name=call.name,
                     detail=msg.content[:200],
+                    data={"usage": usage} if usage else {},
                     duration_ms=span,
                 ),
                 msg,
             )
+
+    def _groups(
+        self, runnable: list[tuple[int, ToolCall]]
+    ) -> list[list[tuple[int, ToolCall]]]:
+        """Split a turn into groups that may run concurrently."""
+        if self.tool_concurrency == "all":
+            return [runnable] if runnable else []
+        if self.tool_concurrency == "none":
+            return [[item] for item in runnable]
+        groups: list[list[tuple[int, ToolCall]]] = []
+        previous_shared = False  # may the last group take more calls?
+        for item in runnable:
+            tool = self.registry.get(item[1].name)
+            # an unknown tool fails without running anything
+            shared = tool is None or tool.read_only
+            if shared and previous_shared:
+                groups[-1].append(item)
+            else:
+                groups.append([item])
+            previous_shared = shared
+        return groups
 
     def _approval_gate(
         self,
@@ -346,10 +394,12 @@ class ToolExecutor:
             # included: it was raised by the tool on its own thread and
             # is the tool's failure, not a request to stop the host.
             exc = worker.error
+            self._record_usage(step, call.id, getattr(exc, "usage", None))
             return fail(f"error: tool {call.name} raised {type(exc).__name__}: {exc}")
 
         try:
             content, extra_span_data = _render_result(worker.value)
+            self._record_usage(step, call.id, extra_span_data.get("usage"))
         except Exception as exc:
             return fail(
                 f"error: tool {call.name} ran, but its result could not be "
@@ -378,6 +428,10 @@ class ToolExecutor:
             )
         )
         return finish(Message(role="tool", content=content, tool_call_id=call.id))
+
+    def _record_usage(self, step: int, call_id: str, usage: Any) -> None:
+        if isinstance(usage, dict):
+            self._usage[(step, call_id)] = usage
 
     def _call_with_timeout(
         self, tool: Tool, arguments: dict[str, Any]

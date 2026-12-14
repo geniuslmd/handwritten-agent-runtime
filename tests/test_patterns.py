@@ -364,3 +364,47 @@ def test_timed_out_child_stops_at_its_next_step():
     child = recorder[0]
     assert child.stop_reason == "budget_exceeded"
     assert child.steps < 10
+
+
+def test_delegated_child_usage_counts_against_the_parent_budget():
+    recorder: list = []
+    child_model = ScriptedModel(
+        [
+            {"tool_calls": [{"name": "calculator", "arguments": {"expression": "1+1"}}]},
+            "child answer " + "x" * 4000,  # ~1000 estimated tokens
+        ]
+    )
+    registry = _registry_with_delegate(child_model, ["calculator"], recorder)
+    parent_model = ScriptedModel(
+        [
+            {"tool_calls": [{"name": "delegate_task", "arguments": {"task": "t"}}]},
+            "parent final",
+        ]
+    )
+    result = Agent(model=parent_model, registry=registry).run(
+        "delegate", max_tokens_est=500
+    )
+    child_usage = recorder[0].usage
+    assert child_usage.total_tokens_est > 500
+    # the parent's own two calls are far below 500 tokens; only the
+    # child's spend can trip the budget before the second model call
+    assert result.stop_reason == "budget_exceeded"
+    assert result.usage.model_calls == 1 + child_usage.model_calls
+    assert result.usage.total_tokens_est >= child_usage.total_tokens_est
+
+
+def test_failed_delegation_still_reports_child_usage():
+    recorder: list = []
+    child_model = ScriptedModel(
+        [{"tool_calls": [{"name": "calculator", "arguments": {"expression": "1"}}]}] * 10
+    )
+    registry = _registry_with_delegate(child_model, ["calculator"], recorder, max_steps=2)
+    parent_model = ScriptedModel(
+        [
+            {"tool_calls": [{"name": "delegate_task", "arguments": {"task": "t"}}]},
+            "parent final",
+        ]
+    )
+    result = Agent(model=parent_model, registry=registry).run("delegate")
+    assert tool_messages(result)[0].is_error
+    assert result.usage.model_calls == 2 + recorder[0].usage.model_calls

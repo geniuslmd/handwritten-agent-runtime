@@ -133,6 +133,13 @@ class Usage:
     def total_tokens_est(self) -> int:
         return self.prompt_tokens_est + self.completion_tokens_est
 
+    def add(self, other: "Usage") -> None:
+        """Count another run's model calls and tokens (not its wall
+        clock, which overlaps this run's) into this usage."""
+        self.model_calls += other.model_calls
+        self.prompt_tokens_est += other.prompt_tokens_est
+        self.completion_tokens_est += other.completion_tokens_est
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "model_calls": self.model_calls,
@@ -334,6 +341,12 @@ class Agent:
     replaced (``<id>~<n>``) before the call is recorded, and the
     renaming is noted in the trace.
 
+    Concurrency: ``tool_concurrency="read_only"`` (default) runs
+    consecutive calls to ``read_only`` tools in one turn concurrently
+    and every other call alone, in request order, so writes never
+    overlap; "all" runs the whole turn concurrently, "none" serially.
+    Results always come back in request order.
+
     Timeout semantics: each tool call runs on its own daemon thread and
     is awaited for the tool's ``timeout_s`` (default ``tool_timeout_s``).
     On timeout the model receives an error saying the call was *not*
@@ -359,6 +372,7 @@ class Agent:
         checkpoint_path: Optional[str | Path] = None,
         output_validation_retries: int = 2,
         is_transient_error: Callable[[BaseException], bool] = is_transient_model_error,
+        tool_concurrency: str = "read_only",
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be >= 1")
@@ -378,6 +392,7 @@ class Agent:
             tool_timeout_s=tool_timeout_s,
             approval_callback=approval_callback,
             max_tool_result_chars=max_tool_result_chars,
+            tool_concurrency=tool_concurrency,
         )
         self._pending_retry_events: list[RunEvent] = []
 
@@ -596,12 +611,7 @@ class Agent:
         # the pending calls twice.
         claim_checkpoint(checkpoint_path, data)
         if pending:
-            for event, tool_msg in self._executor.run_calls(
-                pending, pending_step, run.trace, decisions=decisions
-            ):
-                if tool_msg is not None:
-                    run.messages.append(tool_msg)
-                yield event
+            yield from self._tool_turn(run, pending, pending_step, decisions)
 
         yield from self._drive(
             run, start_step=steps_used + 1, max_steps=steps_used + allowance
@@ -719,11 +729,8 @@ class Agent:
                 yield stopped
                 return
 
-            # --- tool calls (parallel; results in request order) ---
-            for event, tool_msg in self._executor.run_calls(calls, step, run.trace):
-                if tool_msg is not None:
-                    run.messages.append(tool_msg)
-                yield event
+            # --- tool calls (results in request order) ---
+            yield from self._tool_turn(run, calls, step)
             step += 1
 
         yield self._stop(
@@ -736,6 +743,26 @@ class Agent:
         )
 
     # -- pieces of one step --------------------------------------------------
+
+    def _tool_turn(
+        self,
+        run: _RunState,
+        calls: list[ToolCall],
+        step: int,
+        decisions: Optional[dict[str, bool]] = None,
+    ) -> Iterator[RunEvent]:
+        """Run one turn's tool calls, record their messages, and add any
+        usage they report (a delegated sub-agent's model calls and
+        tokens) to the run's usage, so budgets see it."""
+        for event, tool_msg in self._executor.run_calls(
+            calls, step, run.trace, decisions=decisions
+        ):
+            if tool_msg is not None:
+                run.messages.append(tool_msg)
+            reported = event.data.get("usage")
+            if isinstance(reported, dict):
+                run.usage.add(Usage.from_dict(reported))
+            yield event
 
     def _unique_call_ids(
         self, run: _RunState, step: int, calls: list[ToolCall]

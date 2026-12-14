@@ -592,6 +592,18 @@ class EvaluatorOptimizer:
 # ---------------------------------------------------------------------------
 
 
+class DelegationError(RuntimeError):
+    """A delegated child run ended without a final answer.
+
+    ``usage`` carries the child's usage, so the parent can still count
+    what the failed child spent.
+    """
+
+    def __init__(self, message: str, usage: Optional[dict] = None) -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
 def make_delegate_tool(
     *,
     model: Model,
@@ -626,8 +638,15 @@ def make_delegate_tool(
     finishes.
 
     The tool is ``read_only`` only if every delegated tool is, so the
-    parent's timeout bookkeeping treats a delegation that can write as
-    side-effecting.
+    parent's timeout bookkeeping and write serialization treat a
+    delegation that can write as side-effecting.
+
+    Usage: the child's model calls and estimated tokens are reported
+    back (``trace_data["usage"]``, or :class:`DelegationError.usage`
+    when the child fails) and the parent adds them to its own usage,
+    so the parent's ``max_tokens_est`` budget covers its children. A
+    child abandoned by a parent-side timeout is not counted: its usage
+    is unknown when the parent moves on.
 
     ``recorder``, when given, collects each child's
     :class:`~handwritten_agent_runtime.runtime.RunResult` for inspection and testing.
@@ -655,10 +674,12 @@ def make_delegate_tool(
         )
         if recorder is not None:
             recorder.append(result)
+        usage = result.usage.to_dict() if result.usage is not None else None
         if result.stop_reason != "final_answer" or result.answer is None:
-            raise RuntimeError(
+            raise DelegationError(
                 "delegated task did not complete: "
-                f"stop_reason={result.stop_reason} after {result.steps} steps"
+                f"stop_reason={result.stop_reason} after {result.steps} steps",
+                usage=usage,
             )
         return {
             "content": result.answer,
@@ -666,6 +687,7 @@ def make_delegate_tool(
                 "delegated": True,
                 "child_steps": result.steps,
                 "child_stop_reason": result.stop_reason,
+                "usage": usage,
             },
         }
 
@@ -690,6 +712,7 @@ def make_delegate_tool(
 __all__ = [
     "Evaluation",
     "EvaluatorOptimizer",
+    "DelegationError",
     "EvaluatorResult",
     "PlanExecuteResult",
     "PlanExecutor",
