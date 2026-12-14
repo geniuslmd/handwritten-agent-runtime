@@ -15,7 +15,16 @@ from .messages import ROLES
 # --------------------------------------------------------------------------
 
 CHECKPOINT_VERSION = 1
-_CHECKPOINT_STOP_REASONS = ("awaiting_approval", "max_steps", "budget_exceeded")
+# "in_progress": written after each tool turn of a checkpointed run, so
+# a crash or a model error never leaves tool calls that already ran
+# pending; "model_error": the model failed, resume to try again.
+_CHECKPOINT_STOP_REASONS = (
+    "awaiting_approval",
+    "max_steps",
+    "budget_exceeded",
+    "model_error",
+    "in_progress",
+)
 
 
 class CheckpointError(ValueError):
@@ -89,8 +98,20 @@ def validate_checkpoint(data: Any) -> dict[str, Any]:
     ):
         raise CheckpointError("trace must be a list of span objects")
     usage = data.get("usage")
-    if usage is not None and not isinstance(usage, dict):
-        raise CheckpointError("usage must be an object or null")
+    if usage is not None:
+        if not isinstance(usage, dict):
+            raise CheckpointError("usage must be an object or null")
+        for key in ("model_calls", "prompt_tokens_est", "completion_tokens_est"):
+            value = usage.get(key, 0)
+            if not _is_int(value) or value < 0:
+                raise CheckpointError(f"usage.{key} must be a non-negative integer")
+        duration = usage.get("duration_ms", 0.0)
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not duration >= 0
+        ):
+            raise CheckpointError("usage.duration_ms must be a non-negative number")
     pending = data.get("pending_calls", [])
     if not isinstance(pending, list):
         raise CheckpointError("pending_calls must be a list")

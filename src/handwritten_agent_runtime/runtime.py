@@ -85,6 +85,8 @@ Design rules that have not changed:
 
 from __future__ import annotations
 
+import contextlib
+import os
 import time
 import urllib.error
 from collections.abc import Callable, Generator, Iterator
@@ -310,6 +312,8 @@ class _RunState:
     grounding_retried: bool = False
     grounding_report: GroundingReport | None = None
     coverage_report: CoverageReport | None = None
+    # an "in_progress" checkpoint of this run is on disk
+    progress_written: bool = False
 
     def __post_init__(self) -> None:
         self.duration_base = self.usage.duration_ms
@@ -334,6 +338,11 @@ class Agent:
     waits for :meth:`resume` to supply the decisions. Without either,
     approval-required calls are denied.
 
+    Checkpoint semantics (``checkpoint_path`` set): besides pauses,
+    ``max_steps`` and budget stops, the run checkpoints after every
+    tool turn (``in_progress``) and on ``model_error``, and removes the
+    file when it ends with a final answer or failed output validation.
+
     Retry semantics: a model call that raises is retried up to
     ``model_retries`` times with exponential backoff only if
     ``is_transient_error(exc)`` says so (default:
@@ -348,9 +357,12 @@ class Agent:
 
     Concurrency: ``tool_concurrency="read_only"`` (default) runs
     consecutive calls to ``read_only`` tools in one turn concurrently
-    and every other call alone, in request order, so writes never
-    overlap; "all" runs the whole turn concurrently, "none" serially.
-    Results always come back in request order.
+    and every other call alone, in request order; "all" runs the whole
+    turn concurrently, "none" serially. Results always come back in
+    request order. While a timed-out call to a tool that is not
+    read-only is still running (it cannot be stopped), new calls to
+    such tools are refused, so outside "all" mode two of them never
+    run at the same time.
 
     Timeout semantics: each tool call runs on its own daemon thread and
     is awaited for the tool's ``timeout_s`` (default ``tool_timeout_s``).
@@ -508,9 +520,14 @@ class Agent:
         Otherwise the checkpoint is consumed before any pending call
         runs: it is atomically renamed to ``<name>.consumed`` (see
         :func:`~handwritten_agent_runtime.checkpoint.claim_checkpoint`),
-        and resuming it again raises :class:`CheckpointError`. If the
-        resumed run pauses or stops resumably again, it writes a new
-        checkpoint at the same path, which can be resumed once in turn.
+        and resuming it again raises :class:`CheckpointError`. After
+        every tool turn (the resumed calls included) the run writes an
+        ``in_progress`` checkpoint at the same path, and a model error
+        writes a ``model_error`` one, so a failure or interrupt after
+        the claim still leaves a checkpoint, and resuming it does not
+        run calls that already ran. A pause or another resumable stop
+        rewrites it too; a run that ends (final answer, failed output
+        validation) removes it. Each checkpoint resumes once in turn.
         A False decision is honoured for every pending call, gated or
         not; True only matters for approval-required tools.
         """
@@ -666,6 +683,8 @@ class Agent:
                     "model_error",
                     step=step,
                     steps=step,
+                    checkpoint=True,
+                    checkpoint_steps=step - 1,
                     detail=f"step {step}: model failed {how}: "
                     f"{type(exc).__name__}: {exc}",
                     status="error",
@@ -765,9 +784,25 @@ class Agent:
             if tool_msg is not None:
                 run.messages.append(tool_msg)
             reported = event.data.get("usage")
-            if isinstance(reported, dict):
+            if isinstance(reported, dict):  # validated by the executor
                 run.usage.add(Usage.from_dict(reported))
             yield event
+        # Checkpoint mode: record that these calls ran, before anything
+        # else can fail. A later model error, crash or interrupt then
+        # leaves a checkpoint to resume from, and resuming it never
+        # runs these calls again.
+        if self.checkpoint_path is not None:
+            run.stamp_duration()
+            self._write_checkpoint(
+                stop_reason="in_progress",
+                messages=run.messages,
+                trace=run.trace,
+                steps_used=step,
+                pending_step=None,
+                pending_calls=[],
+                usage=run.usage,
+            )
+            run.progress_written = True
 
     def _unique_call_ids(
         self, run: _RunState, step: int, calls: list[ToolCall]
@@ -1115,6 +1150,7 @@ class Agent:
         stop_data: dict[str, Any] | None = None,
         duration_ms: float | None = None,
         checkpoint: bool = False,
+        checkpoint_steps: int | None = None,
     ) -> RunEvent:
         """End the run: record the stop, build the result, and (for
         resumable stops) write the checkpoint. Returns ``run_stopped``.
@@ -1155,11 +1191,16 @@ class Agent:
                 stop_reason=stop_reason,
                 messages=run.messages,
                 trace=run.trace,
-                steps_used=steps,
+                steps_used=steps if checkpoint_steps is None else checkpoint_steps,
                 pending_step=pending_step,
                 pending_calls=list(pending or []),
                 usage=run.usage,
             )
+        elif run.progress_written and self.checkpoint_path is not None:
+            # The run is over; its in-progress checkpoint must not be
+            # resumed into a second run.
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self.checkpoint_path)
         return RunEvent(
             "run_stopped",
             step=step,

@@ -136,3 +136,77 @@ def test_explicit_denial_of_a_non_gated_call_is_honoured(tmp_path):
     denial = [m for m in result.messages if m.tool_call_id == "c2"][0]
     assert denial.is_error
     assert "denied" in denial.content
+
+
+# a claimed resume always leaves something to resume ----------------------
+
+
+class _ModelDown:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+    def complete(self, messages, tools):
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("model is down"), KeyboardInterrupt()],
+    ids=["model_error", "interrupt"],
+)
+def test_failure_after_approved_calls_ran_leaves_a_resumable_checkpoint(tmp_path, failure):
+    paid: list[int] = []
+    ckpt = _paused(tmp_path, paid)
+    agent = Agent(model=_ModelDown(failure), registry=_registry(paid), retry_backoff_s=0)
+    if isinstance(failure, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            agent.resume(ckpt, {"c1": True})
+    else:
+        assert agent.resume(ckpt, {"c1": True}).stop_reason == "model_error"
+    assert paid == [5]
+    assert ckpt.exists()  # a fresh checkpoint: pay answered, nothing pending
+
+    again = Agent(model=ScriptedModel(["paid 5"]), registry=_registry(paid))
+    result = again.resume(ckpt)
+    assert result.stop_reason == "final_answer"
+    assert paid == [5]  # the approved call did not run a second time
+    tool_results = [m.content for m in result.messages if m.role == "tool"]
+    assert tool_results == ["paid"]
+
+
+def test_finished_run_removes_its_in_progress_checkpoint(tmp_path):
+    paid: list[int] = []
+    sent: list[str] = []
+    ckpt = _paused(tmp_path, paid)
+    script = [{"tool_calls": [{"name": "send", "arguments": {"text": "receipt"}}]}, "done"]
+    agent = Agent(model=ScriptedModel(script), registry=_registry(paid, sent))
+    assert agent.resume(ckpt, {"c1": True}).stop_reason == "final_answer"
+    # nothing left that could replay the run (and send the receipt again)
+    assert not ckpt.exists()
+    assert sent == ["receipt"]
+
+
+def test_model_error_in_a_fresh_checkpointed_run_is_resumable(tmp_path):
+    sent: list[str] = []
+    ckpt = tmp_path / "run.json"
+    scripted = ScriptedModel([{"tool_calls": [{"name": "send", "arguments": {"text": "hi"}}]}])
+
+    class FailsSecondCall:
+        calls = 0
+
+        def complete(self, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return scripted.complete(messages, tools)
+            raise RuntimeError("model is down")
+
+    first = Agent(
+        model=FailsSecondCall(),
+        registry=_registry([], sent),
+        checkpoint_path=ckpt,
+        retry_backoff_s=0,
+    )
+    assert first.run("send hi").stop_reason == "model_error"
+    again = Agent(model=ScriptedModel(["sent"]), registry=_registry([], sent))
+    assert again.resume(ckpt).stop_reason == "final_answer"
+    assert sent == ["hi"]
