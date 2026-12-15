@@ -18,7 +18,27 @@ if TYPE_CHECKING:
 BASELINE_FORMAT = "handwritten-agent-eval-baseline/2"
 
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
-_GRADERS_MODULE = Path(__file__).resolve().with_name("graders.py")
+
+# The code that decides pass/fail, as paths relative to the package.
+# A fixed list, not the graders' transitive imports: those reach the
+# agent loop (``RunResult`` lives in ``runtime.py``) and through it most
+# of the runtime, so a loop or checkpoint fix would mark every measured
+# baseline stale although no grade could change. Which code *produced*
+# a run is recorded separately, as the git commit it was measured at
+# (``measured_at_commit`` in the results and the baseline).
+GRADER_SOURCES: tuple[str, ...] = (
+    "grounding.py",  # the grounding_rate / coverage_rate engine
+    "grounding_rail.py",  # the "rail" vocabulary
+    "harness/graders.py",  # the graders and argument matchers
+    "tools.py",  # the calculator behind {"$expr_equals": ...}
+    "validation.py",  # tool-argument validation
+)
+
+# Package modules the grading code imports without hashing them:
+# ``runtime.py`` provides the ``RunResult`` and ``ToolRegistry`` types
+# only. tests/test_eval_gate.py fails when the grading code starts to
+# import a package module that is in neither list.
+GRADER_IMPORTS_NOT_HASHED: tuple[str, ...] = ("runtime.py",)
 
 
 def _module_file(base: Path, dotted: str) -> Path | None:
@@ -30,43 +50,39 @@ def _module_file(base: Path, dotted: str) -> Path | None:
     return None
 
 
-def grader_sources() -> list[Path]:
-    """``harness/graders.py`` and every package module it imports,
-    directly or transitively (relative imports, found by parsing the
-    sources). Today that is most of the runtime: the graders use the
-    grounding engine and vocabularies, the calculator (``tools.py``)
-    and ``RunResult``, whose module imports the loop, validation,
-    execution, checkpoints and the rest."""
-    seen: set[Path] = set()
-    todo = [_GRADERS_MODULE]
-    while todo:
-        path = todo.pop()
-        if path in seen:
+def package_imports(path: Path) -> set[Path]:
+    """The package modules ``path`` imports directly (relative imports,
+    found by parsing the source)."""
+    found: set[Path] = set()
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.level == 0:
             continue
-        seen.add(path)
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ImportFrom) or node.level == 0:
-                continue
-            base = path.parent
-            for _ in range(node.level - 1):
-                base = base.parent
-            found = _module_file(base, node.module or "")
-            if found is not None:
-                todo.append(found)
-            for alias in node.names:  # "from . import module"
-                name = f"{node.module}.{alias.name}" if node.module else alias.name
-                sub = _module_file(base, name)
-                if sub is not None:
-                    todo.append(sub)
-    return sorted(seen, key=lambda p: p.relative_to(_PACKAGE_ROOT).as_posix())
+        base = path.parent
+        for _ in range(node.level - 1):
+            base = base.parent
+        module = _module_file(base, node.module or "")
+        if module is not None:
+            found.add(module)
+        for alias in node.names:  # "from . import module"
+            name = f"{node.module}.{alias.name}" if node.module else alias.name
+            sub = _module_file(base, name)
+            if sub is not None:
+                found.add(sub)
+    return found
+
+
+def grader_sources() -> list[Path]:
+    """The files of :data:`GRADER_SOURCES`, sorted by package path."""
+    return [_PACKAGE_ROOT / name for name in sorted(GRADER_SOURCES)]
 
 
 def grader_version() -> str:
     """SHA-256 (first 16 hex digits) over :func:`grader_sources`.
 
     Any edit to those files, a comment included, changes it, so a
-    baseline records exactly which code produced its pass counts.
+    baseline records exactly which grading code its pass counts come
+    from. Edits elsewhere (the loop, checkpoints, the CLI) do not.
     Paths are hashed relative to the package and line endings are
     normalised, so a CRLF checkout or another install location hashes
     the same.
@@ -99,14 +115,17 @@ def make_baseline(suite: SuiteResult, *, deterministic: bool = False) -> dict[st
 
     Deliberately not the results file: it keeps only what the gate
     compares — the model label, the grader version, per-task
-    fingerprints and pass counts — plus when it was made. The per-run
-    details stay in the results file.
+    fingerprints and pass counts — plus when it was made and the git
+    commit it was measured at (informational: the gate does not compare
+    it). The per-run details stay in the results file.
     """
     return {
         "format": BASELINE_FORMAT,
         "model": suite.model_label,
         "grader_version": grader_version(),
         "created_at": suite.created_at,
+        "measured_at_commit": suite.measured_at_commit,
+        "measured_tree_dirty": suite.measured_tree_dirty,
         "runs_per_task": suite.runs_per_task,
         "deterministic": deterministic,
         "tasks": {

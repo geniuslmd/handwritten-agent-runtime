@@ -35,12 +35,23 @@ Plain `handwritten-agent-eval` then compares against the baseline.
 results file:
 
 - the **model label** (`ollama/<model>`, `replay/<source>`);
-- the **grader version**: a hash of `harness/graders.py` and every
-  package module it imports, directly or transitively, found by
-  parsing the sources (`grader_sources()`). That covers the grounding
-  engine and vocabularies, the calculator (`tools.py`), `validation.py`
-  and the loop (`runtime.py` and its imports); not the CLI, report,
-  MCP client or model adapters;
+- the **grader version**: a hash of the code that decides pass/fail,
+  a fixed list in `harness/gate.py` (`GRADER_SOURCES`):
+  `harness/graders.py`, the grounding engine and vocabularies
+  (`grounding.py`, `grounding_rail.py`), the calculator behind
+  `$expr_equals` (`tools.py`) and `validation.py`. Not the loop,
+  checkpoints, CLI, report or model adapters: a fix there cannot change
+  a grade, so it does not mark a measured baseline stale. A test fails
+  if the grading code starts importing a package module that is
+  neither hashed nor listed as type-only (`GRADER_IMPORTS_NOT_HASHED`),
+  and `tests/test_baseline_freshness.py` fails when a committed
+  baseline's grader version is not the current one, so a grader edit
+  visibly requires a re-measurement;
+- the **commit it was measured at** (`measured_at_commit`, from
+  `git rev-parse HEAD` at run time, and `measured_tree_dirty`, true if
+  `git status --porcelain` listed anything; both null outside a git
+  checkout). This ties the numbers to the code that produced them,
+  runtime included. The gate does not compare it;
 - per task, a SHA-256 **fingerprint** of the task definition (prompt,
   tools, step budget, graders, system prompt) and the pass counts.
 
@@ -73,11 +84,11 @@ are recorded by `eval/record_scripted.py` from **hand-written
 the real runtime, tools and graders, and are labelled
 `"source": "scripted"`. Replay is deterministic, so any drop fails, and
 a runtime change that alters what the model would be sent fails strict
-replay. Because the grader version covers the loop as well, most
-changes under `src/` change it; re-create the scripted baseline with
-`python eval/record_scripted.py` in the same commit (the gate exits 2
-and says so otherwise). This checks the runtime,
-tools and graders; it says nothing about any real model.
+replay. A change to the grading code changes the grader version;
+re-create the scripted baseline with `python eval/record_scripted.py`
+in the same commit (the gate exits 2 and says so otherwise). This
+checks the runtime, tools and graders; it says nothing about any real
+model.
 
 ## Record and replay (`models.py`)
 
@@ -91,4 +102,4 @@ recorded Ollama run (`eval/cassettes/`, recorded with
 
 Tests: `tests/test_harness.py`, `tests/test_eval_gate.py`,
 `tests/test_eval_tasks.py`, `tests/test_scripted_gate.py`,
-`tests/test_replay.py`.
+`tests/test_baseline_freshness.py`, `tests/test_replay.py`.

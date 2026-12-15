@@ -1,8 +1,11 @@
 {
   "format": "handwritten-agent-eval-baseline/2",
   "model": "ollama/qwen2.5:3b-instruct",
-  "grader_version": "7a8e9b6f49563d4d",
+  "grader_version": "44bf85f24f586fb6",
   "created_at": "2026-12-14T09:03:32.954888+00:00",
+  "measured_at_commit": "ddf7ab2d5f606ebd0c7ab1c74726f804365a258e",
+  "measured_tree_dirty": null,
+  "note": "measured_at_commit and measured_tree_dirty were backfilled: this run predates the fields. The run was made at commit ddf7ab2 (the parent of the commit that added its results); whether that checkout had uncommitted changes was not recorded. grader_version was recomputed when it was narrowed to the grading code (harness/gate.py GRADER_SOURCES); those files are byte-identical at ddf7ab2 and when this field was rewritten. eval/harness_results.json keeps the hash the run wrote under the previous definition, 7a8e9b6f49563d4d.",
   "runs_per_task": 10,
   "deterministic": false,
   "tasks": {

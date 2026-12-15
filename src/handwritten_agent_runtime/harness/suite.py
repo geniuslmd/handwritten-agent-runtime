@@ -16,6 +16,7 @@ from ..runtime import Agent, ToolRegistry
 from ..tools import build_registry
 from .gate import grader_version, task_fingerprint
 from .graders import _GRADERS, GradeResult, grade_run
+from .provenance import git_state
 
 
 @dataclass
@@ -117,6 +118,11 @@ class SuiteResult:
     runs_per_task: int
     tasks: list[TaskResult]
     created_at: str = ""
+    # The git commit the run was measured at and whether the checkout
+    # had uncommitted changes (see provenance.git_state); None when the
+    # code did not run from a git checkout.
+    measured_at_commit: str | None = None
+    measured_tree_dirty: bool | None = None
 
     @property
     def total_runs(self) -> int:
@@ -139,6 +145,8 @@ class SuiteResult:
             "model": self.model_label,
             "grader_version": grader_version(),
             "created_at": self.created_at,
+            "measured_at_commit": self.measured_at_commit,
+            "measured_tree_dirty": self.measured_tree_dirty,
             "runs_per_task": self.runs_per_task,
             "tasks": {
                 t.task_id: {
@@ -185,12 +193,17 @@ def run_suite(
     ``model_factory(task)`` must return a fresh model per run. A run
     whose stop reason is ``model_error`` — or that raises — is recorded
     as an infrastructure failure and excluded from the pass rate.
+    The git commit of the code that runs is recorded before the first
+    task (:func:`.provenance.git_state`).
     """
+    commit, dirty = git_state()
     suite = SuiteResult(
         model_label=model_label,
         runs_per_task=runs,
         tasks=[],
         created_at=datetime.now(UTC).isoformat(),
+        measured_at_commit=commit,
+        measured_tree_dirty=dirty,
     )
     for task in tasks:
         task_result = TaskResult(

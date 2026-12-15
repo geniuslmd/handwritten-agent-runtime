@@ -246,34 +246,57 @@ def test_a_baseline_from_other_grading_code_is_refused(paths):
     assert "grading code changed" in paths["report"].read_text(encoding="utf-8")
 
 
-def test_grader_version_covers_everything_the_graders_import():
+def test_grader_version_hashes_the_grading_code_and_nothing_else():
     from handwritten_agent_runtime.harness import gate
 
     names = {p.relative_to(gate._PACKAGE_ROOT).as_posix() for p in gate.grader_sources()}
-    # direct and transitive dependencies of the graders
-    assert {"harness/graders.py", "grounding.py", "grounding_rail.py",
-            "tools.py", "validation.py", "runtime.py"} <= names
-    # the CLI and report do not decide pass/fail
-    assert not names & {"harness/cli.py", "harness/report.py", "mcp_client.py"}
+    assert names == {"harness/graders.py", "grounding.py", "grounding_rail.py",
+                     "tools.py", "validation.py"}
+    # the loop, checkpoints, CLI, report and adapters do not decide
+    # pass/fail; editing them must not mark a measured baseline stale
+    assert not names & {"runtime.py", "checkpoint.py", "execution.py",
+                        "harness/cli.py", "harness/report.py", "models.py"}
 
 
-def test_grader_version_follows_the_grading_sources(monkeypatch, tmp_path):
+def test_the_grading_code_imports_nothing_that_is_silently_unhashed():
+    """A new import in the grading code must be hashed or explicitly
+    listed as not deciding pass/fail."""
+    from handwritten_agent_runtime.harness import gate
+
+    allowed = set(gate.GRADER_SOURCES) | set(gate.GRADER_IMPORTS_NOT_HASHED)
+    for source in gate.grader_sources():
+        imported = {p.relative_to(gate._PACKAGE_ROOT).as_posix()
+                    for p in gate.package_imports(source)}
+        assert imported <= allowed, (source.name, imported - allowed)
+
+
+def _package_copy(tmp_path, monkeypatch):
+    import shutil
+
     from handwritten_agent_runtime.harness import gate
 
     root = tmp_path / "pkg"
-    copies = []
-    for source in gate.grader_sources():
-        copy = root / source.relative_to(gate._PACKAGE_ROOT)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_bytes(source.read_bytes())
-        copies.append(copy)
+    shutil.copytree(gate._PACKAGE_ROOT, root,
+                    ignore=shutil.ignore_patterns("__pycache__"))
     before = gate.grader_version()
     monkeypatch.setattr(gate, "_PACKAGE_ROOT", root)
-    monkeypatch.setattr(gate, "grader_sources", lambda: copies)
     assert gate.grader_version() == before  # the location does not matter
-    tools = next(c for c in copies if c.name == "tools.py")
+    return gate, root, before
+
+
+def test_grader_version_follows_the_grading_sources(monkeypatch, tmp_path):
+    gate, root, before = _package_copy(tmp_path, monkeypatch)
+    tools = root / "tools.py"
     tools.write_bytes(tools.read_bytes() + b"\n# changed calculator\n")
     assert gate.grader_version() != before
+
+
+def test_a_runtime_change_does_not_change_the_grader_version(monkeypatch, tmp_path):
+    gate, root, before = _package_copy(tmp_path, monkeypatch)
+    for name in ("runtime.py", "checkpoint.py", "execution.py", "models.py"):
+        path = root / name
+        path.write_bytes(path.read_bytes() + b"\n# changed loop\n")
+    assert gate.grader_version() == before
 
 
 def test_runs_default_to_ten_live_and_one_on_replay(paths, tmp_path):
@@ -306,3 +329,57 @@ def test_live_run_stops_early_when_the_model_is_unreachable(paths, monkeypatch):
     monkeypatch.setattr(cli, "OllamaModel", lambda model: Down(model))
     _write_tasks(paths, TASK)
     assert main(paths["argv"]) == 2
+
+
+# results are tied to the commit that produced them ------------------------
+
+
+def _git(cwd, *args):
+    import subprocess
+
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=cwd, check=True, capture_output=True,
+    )
+
+
+def test_git_state_reads_the_commit_and_the_dirty_flag(tmp_path):
+    import shutil
+    import subprocess
+
+    from handwritten_agent_runtime.harness.provenance import git_state
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    assert git_state(tmp_path) == (None, None)  # not a checkout
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "pkg" / "m.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "c")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    assert git_state(repo / "pkg") == (head, False)
+    (repo / "pkg" / "m.py").write_text("x = 2\n", encoding="utf-8")
+    assert git_state(repo / "pkg") == (head, True)
+    # a directory the repository does not track (a venv inside it)
+    (repo / "venv").mkdir()
+    (repo / ".gitignore").write_text("venv/\n", encoding="utf-8")
+    assert git_state(repo / "venv") == (None, None)
+
+
+def test_results_and_baseline_record_the_measured_commit(paths, tmp_path, monkeypatch):
+    from handwritten_agent_runtime.harness import suite
+
+    monkeypatch.setattr(suite, "git_state", lambda: ("ab" * 20, True))
+    _write_tasks(paths, TASK)
+    assert main(paths["argv"] + ["--runs", "1", "--baseline"], model_factory=_good) == 0
+    results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    baseline = json.loads(paths["baseline"].read_text(encoding="utf-8"))
+    for record in (results, baseline):
+        assert record["measured_at_commit"] == "ab" * 20
+        assert record["measured_tree_dirty"] is True
+    # informational: another commit does not make the baseline unusable
+    assert main(paths["argv"] + ["--runs", "1"], model_factory=_good) == 0

@@ -83,9 +83,11 @@ Baseline gate: ``handwritten-agent-eval --baseline`` (or ``python -m
 handwritten_agent_runtime.harness --baseline``) snapshots the current
 run to ``eval/baseline.json``. The baseline is a compact record, not a
 copy of the results file: the model label, the grader version (a hash
-of the grading code, see :func:`grader_version`), and per task the
-pass counts and a SHA-256 fingerprint of the task definition (prompt,
-tools, step budget, graders, system prompt; see
+of the grading code only, see :func:`grader_version`), the git commit
+the run was measured at (``measured_at_commit``, with a dirty flag;
+informational), and per task the pass counts and a SHA-256
+fingerprint of the task definition (prompt, tools, step budget,
+graders, system prompt; see
 :func:`task_fingerprint`). A normal run compares against the baseline
 and exits with:
 
