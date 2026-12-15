@@ -54,6 +54,20 @@ def _warm_up(model_factory: Callable[[dict], Any]) -> str | None:
     return None
 
 
+def _describe(model_factory: Callable[[dict], Any]) -> dict[str, Any]:
+    """The live model's ``describe()`` record (version, digest, sampling
+    options), or an empty dict when it has none."""
+    model = model_factory({"id": "describe"})
+    describe = getattr(model, "describe", None)
+    if not callable(describe):
+        return {}
+    try:
+        info = describe()
+    except Exception as exc:
+        return {"errors": [f"describe: {type(exc).__name__}: {exc}"]}
+    return info if isinstance(info, dict) else {}
+
+
 def main(
     argv: list[str] | None = None,
     model_factory: Callable[[dict], Any] | None = None,
@@ -71,6 +85,13 @@ def main(
     )
     parser.add_argument("--model", default="qwen2.5:3b-instruct",
                         help="Ollama model name")
+    parser.add_argument(
+        "--options", metavar="JSON", default=None,
+        help="Ollama sampling options sent with every request, as a JSON "
+        "object (e.g. '{\"temperature\": 0, \"seed\": 1}'); default: none "
+        "sent, so the model's and Ollama's defaults apply (recorded in the "
+        "results either way)",
+    )
     parser.add_argument(
         "--replay", metavar="DIR",
         help="replay recorded cassettes (DIR/<task id>.json) instead of "
@@ -101,24 +122,39 @@ def main(
     )
     args = parser.parse_args(argv)
 
+    options: dict[str, Any] | None = None
+    if args.options is not None:
+        try:
+            options = json.loads(args.options)
+        except json.JSONDecodeError as exc:
+            print(f"--options is not valid JSON: {exc}")
+            return 2
+        if not isinstance(options, dict):
+            print("--options must be a JSON object")
+            return 2
+
     tasks, system_prompt = load_tasks(args.tasks)
     task_problems = validate_tasks(tasks)
     if task_problems:
         print("INVALID TASKS FILE: " + "; ".join(task_problems))
         return 2
     deterministic = False
+    environment: dict[str, Any] = {}
     if args.replay:
         replay_dir = Path(args.replay)
         model_factory = _replay_factory(replay_dir)
         model_label = f"replay/{_cassette_source(replay_dir)}"
         deterministic = True
     elif model_factory is None:
-        model_factory = lambda task: OllamaModel(model=args.model)  # noqa: E731
+        def model_factory(task: dict) -> Any:
+            return OllamaModel(model=args.model, options=options)
+
         model_label = f"ollama/{args.model}"
         warmup_error = _warm_up(model_factory)
         if warmup_error:
             print(f"MODEL UNREACHABLE: {warmup_error}")
             return 2
+        environment = _describe(model_factory)
     else:
         model_label = "custom"
     runs = args.runs if args.runs is not None else (1 if deterministic else 10)
@@ -131,6 +167,7 @@ def main(
         runs=runs,
         model_label=model_label,
         system_prompt=system_prompt,
+        environment=environment,
     )
     current = suite.to_dict()
     Path(args.results).write_text(

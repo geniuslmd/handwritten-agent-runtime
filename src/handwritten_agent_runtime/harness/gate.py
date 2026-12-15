@@ -126,6 +126,7 @@ def make_baseline(suite: SuiteResult, *, deterministic: bool = False) -> dict[st
         "created_at": suite.created_at,
         "measured_at_commit": suite.measured_at_commit,
         "measured_tree_dirty": suite.measured_tree_dirty,
+        "environment": suite.environment,
         "runs_per_task": suite.runs_per_task,
         "deterministic": deterministic,
         "tasks": {

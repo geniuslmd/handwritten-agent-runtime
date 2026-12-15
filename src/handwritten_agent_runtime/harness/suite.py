@@ -36,6 +36,9 @@ class RunRecord:
     tokens_est: int = 0
     # The final answer (truncated), so failures can be audited later.
     answer: str | None = None
+    # Every tool call the model made, in order: step, tool name and
+    # arguments as requested.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +52,7 @@ class RunRecord:
             "grounding_rate": self.grounding_rate,
             "tokens_est": self.tokens_est,
             "answer": self.answer,
+            "tool_calls": self.tool_calls,
         }
 
 
@@ -123,6 +127,9 @@ class SuiteResult:
     # code did not run from a git checkout.
     measured_at_commit: str | None = None
     measured_tree_dirty: bool | None = None
+    # What served the model calls (live runs: Ollama version, model
+    # digest and details, sampling options; see OllamaModel.describe).
+    environment: dict[str, Any] = field(default_factory=dict)
 
     @property
     def total_runs(self) -> int:
@@ -147,6 +154,7 @@ class SuiteResult:
             "created_at": self.created_at,
             "measured_at_commit": self.measured_at_commit,
             "measured_tree_dirty": self.measured_tree_dirty,
+            "environment": self.environment,
             "runs_per_task": self.runs_per_task,
             "tasks": {
                 t.task_id: {
@@ -163,6 +171,21 @@ class SuiteResult:
                 for t in self.tasks
             },
         }
+
+
+def _tool_calls(result: Any) -> list[dict[str, Any]]:
+    """The tool calls of a run, from its assistant messages."""
+    calls: list[dict[str, Any]] = []
+    step = 0
+    for message in result.messages:
+        if message.role != "assistant":
+            continue
+        step += 1
+        for call in message.tool_calls:
+            calls.append(
+                {"step": step, "name": call.name, "arguments": call.arguments}
+            )
+    return calls
 
 
 def _registry_for(task: dict) -> ToolRegistry:
@@ -187,10 +210,12 @@ def run_suite(
     model_label: str = "",
     system_prompt: str | None = None,
     agent_kwargs: dict[str, Any] | None = None,
+    environment: dict[str, Any] | None = None,
 ) -> SuiteResult:
     """Run every task ``runs`` times and grade every run.
 
-    ``model_factory(task)`` must return a fresh model per run. A run
+    ``model_factory(task)`` must return a fresh model per run;
+    ``environment`` describes what serves it and is stored as given. A run
     whose stop reason is ``model_error`` — or that raises — is recorded
     as an infrastructure failure and excluded from the pass rate.
     The git commit of the code that runs is recorded before the first
@@ -204,6 +229,7 @@ def run_suite(
         created_at=datetime.now(UTC).isoformat(),
         measured_at_commit=commit,
         measured_tree_dirty=dirty,
+        environment=dict(environment or {}),
     )
     for task in tasks:
         task_result = TaskResult(
@@ -273,6 +299,7 @@ def run_suite(
                         result.usage.total_tokens_est if result.usage else 0
                     ),
                     answer=(result.answer or "")[:2000] or None,
+                    tool_calls=_tool_calls(result),
                 )
             )
         suite.tasks.append(task_result)

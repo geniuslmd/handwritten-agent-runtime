@@ -10,14 +10,17 @@ the runtime changed in a way the number should cover.
 ## 1. Prerequisites
 
 - Python 3.11+, git, and this repository at the commit to measure
-  (`git status` clean).
+  (`git status` clean). Install it editable (below): the harness
+  records the commit only when the package runs from the git
+  checkout, and the report and results then show it with
+  `measured_tree_dirty: false`.
 - Ollama installed, serving on `http://127.0.0.1:11434` (the harness
   uses that address).
 
 ```sh
 ollama serve &                      # skip if Ollama already runs as a service
 ollama pull qwen2.5:3b-instruct
-python -m venv .venv && .venv/bin/pip install ".[dev]"
+python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest -q       # must pass before measuring
 ```
 
@@ -38,7 +41,7 @@ an exit-2 run.
 
 | file | what it is |
 |---|---|
-| `eval/harness_results.json` | every run: answer, grades, usage |
+| `eval/harness_results.json` | per run: pass flag, stop reason, steps, grades with reasons, grounding rate, estimated tokens, answer (first 2000 characters), tool calls with arguments; at the top: grader version, `measured_at_commit`, and the environment (Ollama version, model digest, sampling options). See `docs/eval.md`. |
 | `eval/report.md` | the Markdown report |
 | `eval/baseline.json` | fingerprinted baseline: model, grader version, task hashes, pass counts |
 

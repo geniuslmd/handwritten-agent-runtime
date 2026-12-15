@@ -291,17 +291,26 @@ class AlwaysToolModel:
 
 
 class OllamaModel:
-    """Calls a local Ollama server's /api/chat endpoint with tools."""
+    """Calls a local Ollama server's /api/chat endpoint with tools.
+
+    ``options`` are Ollama's sampling options (``temperature``,
+    ``seed``, ``top_p``, ``num_ctx``, ...), sent with every request
+    exactly as given. ``None`` (the default) sends none: the model's
+    own parameters (its Modelfile ``PARAMETER`` lines) and then Ollama's
+    built-in defaults apply. :meth:`describe` records which those were.
+    """
 
     def __init__(
         self,
         model: str = "qwen2.5:3b-instruct",
         base_url: str = "http://127.0.0.1:11434",
         timeout_s: float = 120.0,
+        options: dict[str, Any] | None = None,
     ) -> None:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.options = dict(options) if options is not None else None
 
     # -- protocol ----------------------------------------------------------
 
@@ -314,6 +323,8 @@ class OllamaModel:
             "messages": [self._message_to_ollama(m) for m in messages],
             "tools": [self._spec_to_ollama(s) for s in tool_specs],
         }
+        if self.options is not None:
+            payload["options"] = dict(self.options)
         data = self._post_json("/api/chat", payload)
         message = data.get("message", {})
         calls: list[ToolCall] = []
@@ -337,7 +348,59 @@ class OllamaModel:
             )
         return ModelResponse(content=message.get("content", "") or "", tool_calls=calls)
 
+    def describe(self) -> dict[str, Any]:
+        """What exactly answers the requests, for the eval record.
+
+        The sampling options sent (``{}`` when none: then
+        ``model_parameters``, the model's Modelfile parameters from
+        ``/api/show``, and Ollama's built-in defaults for
+        ``ollama_version`` apply), the model's digest (``/api/tags``), its
+        details (family, parameter size, quantization) and the server's
+        version (``/api/version``). A lookup that fails leaves its
+        fields None and is listed under ``errors``; it never raises.
+        """
+        info: dict[str, Any] = {
+            "model": self.model,
+            "base_url": self.base_url,
+            "sampling_options": dict(self.options or {}),
+            "sampling_options_source": (
+                "explicit" if self.options else
+                "none sent: model_parameters, then Ollama's built-in defaults"
+            ),
+            "ollama_version": None,
+            "model_digest": None,
+            "model_details": None,
+            "model_parameters": None,
+            "errors": [],
+        }
+        try:
+            info["ollama_version"] = self._get_json("/api/version").get("version")
+        except Exception as exc:
+            info["errors"].append(f"/api/version: {type(exc).__name__}: {exc}")
+        try:
+            for entry in self._get_json("/api/tags").get("models") or []:
+                if self.model in (entry.get("name"), entry.get("model")):
+                    info["model_digest"] = entry.get("digest")
+                    break
+            else:
+                info["errors"].append(f"/api/tags: {self.model} not listed")
+        except Exception as exc:
+            info["errors"].append(f"/api/tags: {type(exc).__name__}: {exc}")
+        try:
+            show = self._post_json("/api/show", {"model": self.model, "name": self.model})
+            info["model_details"] = show.get("details")
+            info["model_parameters"] = _parse_parameters(show.get("parameters") or "")
+        except Exception as exc:
+            info["errors"].append(f"/api/show: {type(exc).__name__}: {exc}")
+        return info
+
     # -- helpers -----------------------------------------------------------
+
+    def _get_json(self, path: str) -> dict[str, Any]:
+        with urllib.request.urlopen(
+            self.base_url + path, timeout=self.timeout_s
+        ) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
     def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
@@ -375,6 +438,24 @@ class OllamaModel:
                 "parameters": spec["parameters"],
             },
         }
+
+
+def _parse_parameters(text: str) -> dict[str, Any]:
+    """Ollama's ``/api/show`` ``parameters`` text (one ``name value``
+    per line, a name may repeat, e.g. ``stop``) as a dict; repeated
+    names become lists, values stay strings."""
+    out: dict[str, Any] = {}
+    for line in text.splitlines():
+        name, _, value = line.strip().partition(" ")
+        if not name:
+            continue
+        value = value.strip()
+        if name in out:
+            prior = out[name]
+            out[name] = (prior if isinstance(prior, list) else [prior]) + [value]
+        else:
+            out[name] = value
+    return out
 
 
 __all__ = [

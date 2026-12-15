@@ -326,7 +326,7 @@ def test_live_run_stops_early_when_the_model_is_unreachable(paths, monkeypatch):
         def complete(self, messages, tools):
             raise ConnectionError("connection refused")
 
-    monkeypatch.setattr(cli, "OllamaModel", lambda model: Down(model))
+    monkeypatch.setattr(cli, "OllamaModel", lambda model, options=None: Down(model))
     _write_tasks(paths, TASK)
     assert main(paths["argv"]) == 2
 

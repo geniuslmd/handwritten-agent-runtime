@@ -76,8 +76,13 @@ calls) — an accounting signal, not billing data.
 Live runs: ``handwritten-agent-eval`` calls a local Ollama model
 (``--model``, default qwen2.5:3b-instruct) 10 times per task by
 default (``--runs``), after one warm-up call so a cold model load is
-not counted as a failure; an unreachable model exits 2 at once. The
-results file records every run's answer.
+not counted as a failure; an unreachable model exits 2 at once.
+``--options JSON`` sends Ollama sampling options with every request
+(default: none, so the model's and Ollama's defaults apply). The
+results file records every run's answer, grades and tool calls, the
+commit the run was measured at, and the serving environment (Ollama
+version, model digest and details, the sampling options sent and the
+model's default parameters).
 
 Baseline gate: ``handwritten-agent-eval --baseline`` (or ``python -m
 handwritten_agent_runtime.harness --baseline``) snapshots the current

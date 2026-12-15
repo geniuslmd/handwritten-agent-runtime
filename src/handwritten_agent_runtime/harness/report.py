@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .gate import min_detectable_drop
@@ -12,6 +13,13 @@ from .suite import SuiteResult
 
 def _rate_text(rate: float | None) -> str:
     return "—" if rate is None else f"{rate:.0%}"
+
+
+def _commit_text(suite: SuiteResult) -> str:
+    if suite.measured_at_commit is None:
+        return "unknown (not run from a git checkout)"
+    dirty = {True: " (with uncommitted changes)", False: "", None: " (dirty state unknown)"}
+    return suite.measured_at_commit[:12] + dirty[suite.measured_tree_dirty]
 
 
 def render_report(
@@ -31,8 +39,23 @@ def render_report(
         f"- runs per task: {suite.runs_per_task}",
         f"- graded runs: {suite.graded_runs}/{suite.total_runs} "
         f"(infrastructure failures: {suite.infra_runs})",
-        "",
+        f"- measured at commit: {_commit_text(suite)}",
     ]
+    env = suite.environment
+    if env:
+        lines += [
+            f"- Ollama version: {env.get('ollama_version') or 'unknown'}; "
+            f"model digest: {env.get('model_digest') or 'unknown'}",
+            "- sampling options: "
+            + (
+                json.dumps(env.get("sampling_options"), sort_keys=True)
+                if env.get("sampling_options")
+                else "none sent (model parameters "
+                + json.dumps(env.get("model_parameters"), sort_keys=True)
+                + ", then Ollama's defaults)"
+            ),
+        ]
+    lines.append("")
     if gate_notes:
         lines += ["**This run is not valid evidence:**", ""]
         lines += [f"- {note}" for note in gate_notes]

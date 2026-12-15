@@ -40,6 +40,13 @@ Failure reasons: kb-1 twice missed both required points
 (coverage_rate 0.00); chain-1 once never called unit_convert
 (grounding rate 0.00 on that run).
 
+What this run did not record: it predates the `tool_calls`,
+`environment` and `measured_at_commit` fields. No sampling options were
+sent (the code at ddf7ab2 sends none), so the model's own parameters
+and Ollama's built-in defaults applied, but the Ollama version and the
+model digest were not recorded. The next live run records all of them
+(see `docs/eval.md`).
+
 ## What the 29/30 was
 
 Ten tasks (`eval/tasks.json`: three calculator questions, two unit
@@ -73,7 +80,8 @@ handwritten-agent-eval --baseline
 It warms the model up with one call (a cold load would otherwise count
 as an infrastructure failure; an unreachable server exits 2 at once),
 runs every task 10 times (the default for live runs), and writes
-`eval/harness_results.json` (every run's answer, grades and usage),
+`eval/harness_results.json` (per run: answer, grades, estimated
+tokens and, from the next run on, tool calls; see `docs/eval.md`),
 `eval/report.md`, and `eval/baseline.json`: the fingerprinted baseline
 (model label, grader version, per-task definition hash and pass
 counts). Later runs compare against it with plain

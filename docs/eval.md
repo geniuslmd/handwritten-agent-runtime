@@ -29,6 +29,24 @@ task 10 times (the live default), and writes the results, the report
 and the baseline. An unreachable model exits 2 before any task runs.
 Plain `handwritten-agent-eval` then compares against the baseline.
 
+No sampling options are sent unless `--options '{"temperature": 0,
+"seed": 1}'` (any Ollama options, as a JSON object) is given; then
+the model's own parameters and Ollama's built-in defaults apply. Either
+way the results record what was in effect.
+
+The results file (`eval/harness_results.json` by default) holds, at
+the top, the model label, the grader version, `created_at`,
+`measured_at_commit` and `measured_tree_dirty`, and for live runs an
+`environment` block from `OllamaModel.describe()`: the Ollama version
+(`/api/version`), the model digest (`/api/tags`), its details and
+default parameters (`/api/show`), and the sampling options sent.
+Per task it holds the fingerprint and aggregates; per run the pass
+flag, stop reason, steps, every grade with its reason, the grounding
+rate, the estimated token total (`tokens_est`, a characters/4
+estimate, not billed tokens), the answer (first 2000 characters) and
+every tool call (step, tool name, arguments). Model latency and
+per-call token counts are not stored.
+
 ## The baseline
 
 `--baseline` writes a compact record, deliberately not a copy of the
