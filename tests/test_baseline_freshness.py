@@ -41,3 +41,15 @@ def test_the_live_baseline_records_the_commit_it_was_measured_at():
     data = json.loads((ROOT / "eval" / "baseline.json").read_text(encoding="utf-8"))
     assert re.fullmatch(r"[0-9a-f]{40}", data["measured_at_commit"])
     assert data["measured_tree_dirty"] in (True, False, None)
+
+
+@pytest.mark.parametrize("doc", ["README.md", "README.ja.md", "eval/results.md"])
+def test_the_docs_quote_the_committed_live_baseline(doc):
+    """The live number and the commit it was measured at, as the docs
+    state them, are the ones in eval/baseline.json."""
+    data = json.loads((ROOT / "eval" / "baseline.json").read_text(encoding="utf-8"))
+    passed = sum(t["passed"] for t in data["tasks"].values())
+    graded = sum(t["graded"] for t in data["tasks"].values())
+    text = (ROOT / doc).read_text(encoding="utf-8")
+    assert f"{passed}/{graded}" in text
+    assert data["measured_at_commit"][:7] in text

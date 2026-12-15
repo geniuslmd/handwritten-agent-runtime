@@ -8,14 +8,18 @@ part keeps the full history, corrections included.
 
 | what | number | status |
 |------|--------|--------|
-| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 10 runs, 2026-12-14 | **97/100** | **Current.** Run of the current harness, graders and `eval/tasks.json` (`eval/report.md`, `eval/harness_results.json`, `eval/baseline.json`). Infrastructure failures: 0. |
-| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 3 runs, 2026-12-09 | **29/30** | **Superseded** by the 2026-12-14 run above. Produced by the earlier harness with the earlier graders (convert-2 and chain-2 were graded by substring then) and the earlier grounding logic. Not re-run against the current `eval/tasks.json`: Ollama was not available in the environment where the graders changed, and no number was edited by hand. Treat it as history until it is re-run. |
+| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 10 runs, 2026-12-14 | **97/100** | **Current.** Measured at commit ddf7ab2 with the current graders and `eval/tasks.json` (`eval/report.md`, `eval/harness_results.json`, `eval/baseline.json`). Infrastructure failures: 0. |
+| Live Ollama run, qwen2.5:3b-instruct, 10 tasks x 3 runs, 2026-12-09 | **29/30** | **Superseded** by the 2026-12-14 run above. Produced by the earlier harness with the earlier graders (convert-2 and chain-2 were graded by substring then) and the earlier grounding logic, so it is not comparable with the current tasks. Kept unchanged as history in `eval/archive/2026-12-09-ollama/`; no number was edited by hand. |
 | Scripted replay gate (CI), 10 tasks x 1 run | 10/10 | Current, but **not a model result**: the responses are hand-written (`eval/scripted/scripts.json`). It checks that the runtime, tools and graders still behave as recorded. |
 
 ## Current run (2026-12-14)
 
 10 tasks x 10 runs against a local qwen2.5:3b-instruct through Ollama,
-current harness and graders: **97/100**, infrastructure failures 0.
+measured at commit ddf7ab2 (`measured_at_commit` in `eval/baseline.json`,
+backfilled: the run predates the field) with the current graders:
+**97/100**, infrastructure failures 0. Runtime changes after ddf7ab2
+are not covered by this number; grading-code changes would make the
+baseline stale (`tests/test_baseline_freshness.py`).
 Per-task table from `eval/report.md`:
 
 | task | pass rate | passed/graded | infra failures | grounding rate | avg tokens (est) |
@@ -117,8 +121,9 @@ small regressions.
 
 # ライブ評価結果（Ollama / qwen2.5:3b-instruct）— 日本語の記録
 
-> 注: 以下の 29/30 は旧ハーネス・旧グレーダーでの数字で、現行の
-> `eval/tasks.json` では未再測定（上の英語版「Status of the numbers」
+> 注: 以下の 29/30 は旧ハーネス・旧グレーダーでの数字で、
+> 2026-12-14 の再測定（97/100、コミット ddf7ab2 で測定）に置き換え
+> られた。以下は履歴として残す（上の英語版「Status of the numbers」
 > を参照）。
 
 ## 主結果: ハーネス実行（最終版、10 問 × 3 回 = 30 回、2026-12-09 実施）
@@ -183,6 +188,10 @@ Ollama が無かったため。数字は推測で書き換えていない）。
 
 再測定の手順は英語版の「Re-running the live eval」を参照（各タスク
 10 回以上）。
+
+追記: その後 2026-12-14 に現行のタスクとグレーダーで再測定した
+（10 問 × 10 回、97/100、コミット ddf7ab2 で測定）。英語版の
+「Current run」を参照。
 
 ### 訂正ノート（数字の履歴）
 

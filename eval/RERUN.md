@@ -1,9 +1,11 @@
 # Re-running the live eval
 
-This procedure replaces the stale 29/30 (see `eval/results.md`) with a
-run of the current tasks and graders. The archived run used
-`ollama/qwen2.5:3b-instruct` (`eval/archive/2026-12-09-ollama/results.json`);
-use the same tag.
+This procedure replaces the committed live baseline (see
+`eval/results.md`) with a run of the current code, tasks and graders.
+The committed runs used `ollama/qwen2.5:3b-instruct`; use the same tag,
+or the gate refuses the comparison. Re-measure whenever
+`tests/test_baseline_freshness.py` fails (the grading code changed) or
+the runtime changed in a way the number should cover.
 
 ## 1. Prerequisites
 
@@ -47,13 +49,15 @@ git add eval/harness_results.json eval/report.md eval/baseline.json
 ## 4. Update the text, using numbers copied from `eval/report.md`
 
 - `README.md`, "Status", the "Live eval" bullet: the new total
-  (passed/graded out of 100), the date, "10 tasks x 10 runs"; remove
-  "Stale".
+  (passed/graded), the date, the task and run counts, and "measured
+  at commit <short sha>" (`measured_at_commit` in `eval/baseline.json`).
 - `README.ja.md`, "現状": the same bullet, in Japanese.
 - `eval/results.md`, "Status of the numbers": add a row for the new run
-  above the 29/30 row, and mark the 29/30 row "superseded".
-- `eval/results.md`, "What the 29/30 was": add a short "Current run"
-  section above it with the per-task table from `eval/report.md`.
+  at the top, and mark the previous current row "Superseded by the
+  <date> run".
+- `eval/results.md`, "Current run": replace the per-task table and the
+  failure reasons with the ones from `eval/report.md`, and keep the
+  previous run's total in its (now superseded) status row.
 
 Then run `.venv/bin/python -m pytest -q` again (the README tests check
 the mirror) and commit.

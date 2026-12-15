@@ -112,9 +112,10 @@ eval/                tasks, scripted replay cassettes and baseline, results
 - **Scripted replay gate (CI): 10/10.** Not a model result: the
   responses are hand-written.
 - **Live eval (qwen2.5:3b-instruct via Ollama, 10 tasks x 10 runs,
-  2026-12-14): 97/100.** Current harness and graders; per-task
-  results and failure reasons in `eval/report.md`, history in
-  `eval/results.md`. A 3B model's results vary between runs.
+  2026-12-14): 97/100**, measured at commit ddf7ab2 with the current
+  graders; per-task results and failure reasons in `eval/report.md`,
+  history in `eval/results.md`. A 3B model's results vary between
+  runs.
 
 ## Not included
 
