@@ -169,9 +169,20 @@ continues it from a fresh `Agent`, in the same or another process.
   `checkpoint_error`, with a `checkpoint_error` trace event, instead of
   raising after the tool ran. After a tool turn, the run stops before
   the next model call, so no tool runs that a resume would not know
-  about; the last checkpoint on disk then predates that turn. A failed
-  pause checkpoint also stops as `checkpoint_error`, with the pending
-  calls in `RunResult.pending_calls`.
+  about. The checkpoint the run wrote before that turn is then stale:
+  it predates calls that already ran, and once the run is over its
+  owner check no longer protects it, so resuming it would run them
+  again. It is therefore renamed to `<name>.stale-<UTC time>-<random>`;
+  `RunResult.stale_checkpoint` holds the new path, and resuming the
+  original path raises `CheckpointError` naming it. Resume the stale
+  copy by that path only if running that turn's calls again is
+  acceptable. If the rename fails too, `stale_checkpoint` is the
+  checkpoint path itself and a `checkpoint_error` trace event says not
+  to resume it. A failed stop checkpoint (pause, `max_steps`, budget,
+  `model_error`) is different: no call ran after the last checkpoint,
+  which stays valid. A failed pause checkpoint stops as
+  `checkpoint_error` with the pending calls in
+  `RunResult.pending_calls`.
 - Checkpoints are **validated on load** (`CheckpointError`): version,
   types, roles, usage counters, and that every pending call is an
   unanswered tool call of the final assistant message exactly as the

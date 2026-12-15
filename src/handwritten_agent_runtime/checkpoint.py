@@ -169,6 +169,15 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
     """
     path = Path(path)
     if not path.exists():
+        stale = stale_copies(path)
+        if stale:
+            raise CheckpointError(
+                f"checkpoint {path} was set aside as {stale[-1].name}: its run "
+                "stopped with checkpoint_error after a tool turn it could not "
+                "record, so that checkpoint predates calls that already ran "
+                "and resuming it would run them again. Inspect it, and resume "
+                "it by its new name only if that is what you want."
+            )
         copies = consumed_copies(path)
         if copies:
             raise CheckpointError(
@@ -189,9 +198,54 @@ def consumed_copies(path: str | Path) -> list[Path]:
     return sorted(path.parent.glob(glob.escape(path.name) + ".consumed-*"))
 
 
-def _new_consumed_path(path: Path) -> Path:
+def stale_copies(path: str | Path) -> list[Path]:
+    """The checkpoints set aside as stale at ``path`` (see
+    :func:`set_aside_stale`), oldest first."""
+    path = Path(path)
+    return sorted(path.parent.glob(glob.escape(path.name) + ".stale-*"))
+
+
+def _new_copy_path(path: Path, kind: str) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-    return path.with_name(f"{path.name}.consumed-{stamp}-{uuid.uuid4().hex[:8]}")
+    return path.with_name(f"{path.name}.{kind}-{stamp}-{uuid.uuid4().hex[:8]}")
+
+
+def _new_consumed_path(path: Path) -> Path:
+    return _new_copy_path(path, "consumed")
+
+
+def _owner_run_id(data: Any) -> str | None:
+    owner = data.get("owner") if isinstance(data, dict) else None
+    run_id = owner.get("run_id") if isinstance(owner, dict) else None
+    return run_id if isinstance(run_id, str) else None
+
+
+def set_aside_stale(path: str | Path, run_id: str) -> tuple[Path | None, str | None]:
+    """Take the checkpoint at ``path`` out of circulation if run
+    ``run_id`` wrote it, because it no longer describes that run.
+
+    Used when a run executed a tool turn but could not record it: the
+    checkpoint on disk predates calls that already ran, and resuming it
+    would run them again. The file is renamed to
+    ``<name>.stale-<UTC time>-<random>`` (kept, like consumed copies,
+    for inspection). Returns ``(path now, error)``: ``(None, None)``
+    when there is no checkpoint of this run at ``path``;
+    ``(new path, None)`` when it was moved; ``(path, error text)`` when
+    it could not be moved and is still resumable at ``path``.
+    """
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None, None
+    if _owner_run_id(data) != run_id:
+        return None, None
+    stale = _new_copy_path(path, "stale")
+    try:
+        os.replace(path, stale)
+    except OSError as exc:
+        return path, f"{type(exc).__name__}: {exc}"
+    return stale, None
 
 
 def claim_checkpoint(path: str | Path, loaded: dict[str, Any]) -> Path:
@@ -348,6 +402,8 @@ __all__ = [
     "load_checkpoint",
     "new_owner",
     "owner_alive",
+    "set_aside_stale",
+    "stale_copies",
     "validate_checkpoint",
     "write_checkpoint_file",
 ]

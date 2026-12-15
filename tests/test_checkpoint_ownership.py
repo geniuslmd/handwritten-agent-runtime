@@ -263,3 +263,108 @@ def test_resume_validates_its_checkpoint_path(tmp_path):
         tmp_path.chmod(0o700)
     assert sent == []
     assert ckpt.exists()
+
+
+# 6. a failed post-turn checkpoint sets the stale one aside -----------------
+
+
+def _charging_registry(charged: list[int]) -> ToolRegistry:
+    registry = ToolRegistry()
+
+    @registry.tool
+    def charge(amount: int) -> str:
+        """Charge a card (not read-only, not idempotent)."""
+        charged.append(amount)
+        return "charged"
+
+    return registry
+
+
+def _charge(amount: int, call_id: str) -> dict:
+    return {"tool_calls": [{"id": call_id, "name": "charge", "arguments": {"amount": amount}}]}
+
+
+def _fail_after(monkeypatch, good_writes: int) -> None:
+    real = runtime.write_checkpoint_file
+    count = {"n": 0}
+
+    def flaky(path, payload):
+        count["n"] += 1
+        if count["n"] > good_writes:
+            raise OSError(28, "No space left on device")
+        real(path, payload)
+
+    monkeypatch.setattr(runtime, "write_checkpoint_file", flaky)
+
+
+def test_a_stale_checkpoint_cannot_rerun_a_completed_turn(tmp_path, monkeypatch):
+    ckpt = tmp_path / "cp.json"
+    charged: list[int] = []
+    _fail_after(monkeypatch, good_writes=1)  # step 1 recorded, step 2 not
+    script = [_charge(1, "c1"), _charge(2, "c2"), "done"]
+    agent = Agent(ScriptedModel(script), _charging_registry(charged), checkpoint_path=ckpt)
+    result = agent.run("charge 1, then 2")
+    assert result.stop_reason == "checkpoint_error"
+    assert charged == [1, 2]
+    # the step-1 checkpoint does not know charge(2) ran; its run is over,
+    # so the owner check would no longer stop a resume from running it again
+    assert not ckpt.exists()
+    assert result.stale_checkpoint is not None
+    stale = Path(result.stale_checkpoint)
+    assert stale.name.startswith("cp.json.stale-")
+    assert json.loads(stale.read_text(encoding="utf-8"))["steps_used"] == 1
+    assert any("set aside" in e.detail for e in result.trace if e.kind == "checkpoint_error")
+    monkeypatch.undo()
+    later = Agent(ScriptedModel([_charge(2, "c2"), "done"]), _charging_registry(charged))
+    with pytest.raises(CheckpointError, match="set aside"):
+        later.resume(ckpt)
+    assert charged == [1, 2]
+
+
+def test_a_stale_checkpoint_that_cannot_be_moved_is_reported(tmp_path, monkeypatch):
+    ckpt = tmp_path / "cp.json"
+    _fail_after(monkeypatch, good_writes=1)
+
+    real_replace = os.replace
+
+    def no_set_aside(src, dst):
+        if ".stale-" in str(dst):
+            raise PermissionError(13, "Permission denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", no_set_aside)
+    script = [_charge(1, "c1"), _charge(2, "c2"), "done"]
+    result = Agent(
+        ScriptedModel(script), _charging_registry([]), checkpoint_path=ckpt
+    ).run("x")
+    assert result.stop_reason == "checkpoint_error"
+    assert result.stale_checkpoint == str(ckpt)
+    assert any("do not resume" in e.detail for e in result.trace)
+
+
+def test_a_failed_stop_checkpoint_leaves_the_last_consistent_one(tmp_path, monkeypatch):
+    """A model_error checkpoint that cannot be written is not a stale
+    turn: no call ran after the step-1 checkpoint, which stays usable."""
+    ckpt = tmp_path / "cp.json"
+    charged: list[int] = []
+    _fail_after(monkeypatch, good_writes=1)
+
+    class DownAfterOneTurn:
+        calls = 0
+
+        def complete(self, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                return ModelResponse(tool_calls=[ToolCall("c1", "charge", {"amount": 1})])
+            raise ValueError("model down")
+
+    result = Agent(
+        DownAfterOneTurn(), _charging_registry(charged), checkpoint_path=ckpt
+    ).run("x")
+    assert result.stop_reason == "checkpoint_error"
+    assert result.stale_checkpoint is None
+    assert json.loads(ckpt.read_text(encoding="utf-8"))["steps_used"] == 1
+    monkeypatch.undo()
+    resumed = Agent(ScriptedModel(["done"]), _charging_registry(charged)).resume(ckpt)
+    assert resumed.stop_reason == "final_answer"
+    assert charged == [1]

@@ -106,6 +106,7 @@ from .checkpoint import (
     load_checkpoint,
     new_owner,
     owner_alive,
+    set_aside_stale,
     validate_checkpoint,
     write_checkpoint_file,
 )
@@ -206,6 +207,12 @@ class RunResult:
     # Accumulated usage (estimated tokens, model calls, wall clock);
     # always set for runs driven by Agent, None for hand-built results.
     usage: Usage | None = None
+    # stop_reason == "checkpoint_error" after a tool turn: where the
+    # run's last checkpoint now is. It predates calls that already ran,
+    # so it was renamed to "<name>.stale-<time>-<random>" to keep it from
+    # being resumed; if renaming failed it is still at the checkpoint
+    # path (see the trace) and must not be resumed. None otherwise.
+    stale_checkpoint: str | None = None
 
     @property
     def stopped_by_max_steps(self) -> bool:
@@ -328,6 +335,8 @@ class _RunState:
     # where this run writes checkpoints (None: checkpointing off); a
     # resume writes to the path it resumed, without touching the Agent
     checkpoint_path: str | None = None
+    # set aside or left behind by a failed post-turn checkpoint
+    stale_checkpoint: str | None = None
 
     def __post_init__(self) -> None:
         self.duration_base = self.usage.duration_ms
@@ -1312,6 +1321,7 @@ class Agent:
             grounding_report=run.grounding_report,
             coverage_report=run.coverage_report,
             usage=run.usage,
+            stale_checkpoint=run.stale_checkpoint,
         )
         return RunEvent(
             "run_stopped",
@@ -1407,7 +1417,13 @@ class Agent:
     def _checkpoint_failed(self, run: _RunState, step: int) -> RunEvent:
         """Stop because the state after a tool turn could not be saved:
         continuing would run more tool calls that a later resume could
-        not know about."""
+        not know about.
+
+        The checkpoint this run wrote before that turn is now stale: it
+        predates calls that already ran, and once this process is gone
+        its owner check no longer protects it, so resuming it would run
+        them again. It is renamed out of the way; the result says where
+        it went (``RunResult.stale_checkpoint``)."""
         error = run.checkpoint_error
         run.trace.append(
             TraceEvent(
@@ -1418,6 +1434,34 @@ class Agent:
                 status="error",
             )
         )
+        if run.checkpoint_path is not None:
+            where, move_error = set_aside_stale(
+                run.checkpoint_path, run.owner["run_id"]
+            )
+            if where is not None:
+                run.stale_checkpoint = str(where)
+                if move_error is None:
+                    text = (
+                        f"step {step}: the previous checkpoint predates this "
+                        f"turn's calls; set aside as {where.name} so it "
+                        "cannot be resumed by accident"
+                    )
+                else:
+                    text = (
+                        f"step {step}: the previous checkpoint predates this "
+                        f"turn's calls and could not be set aside "
+                        f"({move_error}); do not resume {where}: it would "
+                        "run this turn's calls again"
+                    )
+                run.trace.append(
+                    TraceEvent(
+                        "checkpoint_error",
+                        text,
+                        {"stale_checkpoint": str(where), "error": move_error},
+                        step=step,
+                        status="error",
+                    )
+                )
         return self._stop(
             run,
             "checkpoint_error",
