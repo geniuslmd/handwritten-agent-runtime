@@ -4,6 +4,7 @@ that fail stop the run cleanly; consumed copies are never overwritten."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -211,3 +212,54 @@ def test_each_resume_keeps_its_own_consumed_copy(tmp_path):
     with pytest.raises(CheckpointError, match="already resumed"):
         Agent(ScriptedModel(["done"]), _registry(sent)).resume(ckpt, {"p2": True})
     assert sent == ["pay 1", "pay 2"]
+
+
+# 5. resume() uses its path without changing the Agent -----------------------
+
+
+def _paused(tmp_path, sent: list[str]) -> Path:
+    ckpt = tmp_path / "cp.json"
+    pay = {"tool_calls": [{"id": "p1", "name": "pay", "arguments": {"amount": 5}}]}
+    first = Agent(ScriptedModel([pay]), _registry(sent), checkpoint_path=ckpt).run("pay")
+    assert first.stop_reason == "awaiting_approval"
+    return ckpt
+
+
+def test_resume_does_not_change_the_agents_checkpoint_path(tmp_path):
+    sent: list[str] = []
+    ckpt = _paused(tmp_path, sent)
+    pay2 = {"tool_calls": [{"id": "p2", "name": "pay", "arguments": {"amount": 7}}]}
+    agent = Agent(ScriptedModel(["paid", pay2]), _registry(sent))
+    assert agent.resume(ckpt, {"p1": True}).stop_reason == "final_answer"
+    assert agent.checkpoint_path is None
+    # a later run of this agent has no checkpoint: the gated call is
+    # denied, not paused into the resumed run's file
+    later = agent.run("pay again")
+    assert later.stop_reason != "awaiting_approval"
+    assert not ckpt.exists()
+    assert sent == ["pay 5"]
+
+    own = tmp_path / "own.json"
+    other = Agent(ScriptedModel([pay2]), _registry(sent), checkpoint_path=own)
+    (tmp_path / "b").mkdir()
+    ckpt2 = _paused(tmp_path / "b", sent)
+    assert other.resume(ckpt2, {"p1": True}).stop_reason == "awaiting_approval"
+    assert other.checkpoint_path == str(own)
+    assert not own.exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_resume_validates_its_checkpoint_path(tmp_path):
+    sent: list[str] = []
+    ckpt = _paused(tmp_path, sent)
+    tmp_path.chmod(0o500)  # the checkpoint can be read, not claimed or rewritten
+    try:
+        with pytest.raises(ValueError, match="not writable"):
+            Agent(ScriptedModel(["paid"]), _registry(sent)).resume(ckpt, {"p1": True})
+    finally:
+        tmp_path.chmod(0o700)
+    assert sent == []
+    assert ckpt.exists()

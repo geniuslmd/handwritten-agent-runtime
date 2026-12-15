@@ -325,6 +325,9 @@ class _RunState:
     owner: dict[str, Any] = field(default_factory=new_owner)
     # set when a checkpoint write failed; the run stops as checkpoint_error
     checkpoint_error: str | None = None
+    # where this run writes checkpoints (None: checkpointing off); a
+    # resume writes to the path it resumed, without touching the Agent
+    checkpoint_path: str | None = None
 
     def __post_init__(self) -> None:
         self.duration_base = self.usage.duration_ms
@@ -571,7 +574,13 @@ class Agent:
         if system_prompt:
             messages.append(Message(role="system", content=system_prompt))
         messages.append(Message(role="user", content=user_text))
-        run = _RunState(messages=messages, trace=[], usage=Usage(), opts=opts)
+        run = _RunState(
+            messages=messages,
+            trace=[],
+            usage=Usage(),
+            opts=opts,
+            checkpoint_path=self.checkpoint_path,
+        )
         _ACTIVE_RUNS.add(run.owner["run_id"])
         try:
             yield RunEvent("run_started", detail=user_text)
@@ -625,8 +634,11 @@ class Agent:
                     "tool calls twice. Pass force=True if that run is "
                     "known to be gone."
                 )
-        # Continued pauses/exhaustion rewrite the same file.
-        self.checkpoint_path = str(checkpoint_path)
+        # Continued pauses/exhaustion rewrite the same file. The path
+        # belongs to this resume, not to the Agent: self.checkpoint_path
+        # is left alone, so a later run() of this Agent does not write
+        # here.
+        check_checkpoint_path(checkpoint_path)
         pending = [
             ToolCall(
                 id=c["id"], name=c["name"], arguments=c.get("arguments", {})
@@ -643,6 +655,7 @@ class Agent:
             usage=Usage.from_dict(data.get("usage") or {}),
             opts=opts,
             owner=owner,
+            checkpoint_path=str(checkpoint_path),
         )
 
         unknown = sorted(set(decisions) - {c.id for c in pending})
@@ -801,7 +814,7 @@ class Agent:
                 return
 
             # --- approval pause (checkpoint mode, no callback) ---
-            if self._needs_approval_pause(calls):
+            if self._needs_approval_pause(run, calls):
                 names = [c.name for c in calls]
                 run.trace.append(
                     TraceEvent(
@@ -873,17 +886,14 @@ class Agent:
         # else can fail. A later model error, crash or interrupt then
         # leaves a checkpoint to resume from, and resuming it never
         # runs these calls again.
-        if self.checkpoint_path is not None:
+        if run.checkpoint_path is not None:
             run.stamp_duration()
             error = self._write_checkpoint(
+                run,
                 stop_reason="in_progress",
-                messages=run.messages,
-                trace=run.trace,
                 steps_used=step,
                 pending_step=None,
                 pending_calls=[],
-                usage=run.usage,
-                owner=run.owner,
             )
             if error is None:
                 run.progress_written = True
@@ -1262,15 +1272,12 @@ class Agent:
             )
         if checkpoint:
             error = self._write_checkpoint(
+                run,
                 stop_reason=stop_reason,
-                messages=run.messages,
-                trace=run.trace,
                 steps_used=steps if checkpoint_steps is None else checkpoint_steps,
                 pending_step=pending_step,
                 pending_calls=list(pending or []),
-                usage=run.usage,
                 gated=gated,
-                owner=run.owner,
             )
             if error is not None:
                 run.trace.append(
@@ -1286,7 +1293,7 @@ class Agent:
                 stop_reason = "checkpoint_error"
         elif (
             run.progress_written
-            and self.checkpoint_path is not None
+            and run.checkpoint_path is not None
             and stop_reason != "checkpoint_error"
         ):
             # The run is over; its in-progress checkpoint must not be
@@ -1314,14 +1321,14 @@ class Agent:
             result=result,
         )
 
-    def _needs_approval_pause(self, calls: list[ToolCall]) -> bool:
+    def _needs_approval_pause(self, run: _RunState, calls: list[ToolCall]) -> bool:
         """True when this turn must pause for out-of-band approval.
 
         Pausing only happens in checkpoint mode (``checkpoint_path``
         set) with no synchronous callback; otherwise the approval gate
         decides inline (callback) or denies (neither configured).
         """
-        if self.checkpoint_path is None or self.approval_callback is not None:
+        if run.checkpoint_path is None or self.approval_callback is not None:
             return False
         return any(
             (tool := self.registry.get(c.name)) is not None
@@ -1331,18 +1338,16 @@ class Agent:
 
     def _write_checkpoint(
         self,
+        run: _RunState,
         *,
         stop_reason: str,
-        messages: list[Message],
-        trace: list[TraceEvent],
         steps_used: int,
         pending_step: int | None,
         pending_calls: list[ToolCall],
-        usage: Usage | None = None,
         gated: set[str] | None = None,
-        owner: dict[str, Any] | None = None,
     ) -> str | None:
-        """Serialize the full run state to ``self.checkpoint_path``.
+        """Serialize the full run state to ``run.checkpoint_path``;
+        returns an error text if it could not be written.
 
         No-op when checkpointing is not configured. The format is plain
         JSON: messages and trace spans use the same dict shapes as
@@ -1351,8 +1356,9 @@ class Agent:
         checkpoints written before it existed simply lack the key, and
         resuming one starts the accounting from zero.
         """
-        if self.checkpoint_path is None:
+        if run.checkpoint_path is None:
             return None
+        messages, trace, usage = run.messages, run.trace, run.usage
         payload: dict[str, Any] = {
             "version": CHECKPOINT_VERSION,
             "stop_reason": stop_reason,
@@ -1364,8 +1370,8 @@ class Agent:
             ],
             "messages": [m.to_dict() for m in messages],
             "trace": [e.to_span() for e in trace],
-            "usage": usage.to_dict() if usage is not None else None,
-            "owner": owner,
+            "usage": usage.to_dict(),
+            "owner": run.owner,
         }
         if pending_calls:
             # Which pending calls need an explicit approval on resume:
@@ -1381,20 +1387,20 @@ class Agent:
                 c.id for c in pending_calls if c.id in ids
             ]
         try:
-            write_checkpoint_file(self.checkpoint_path, payload)
+            write_checkpoint_file(run.checkpoint_path, payload)
         except OSError as exc:
             return f"{type(exc).__name__}: {exc}"
         return None
 
     def _remove_own_checkpoint(self, run: _RunState) -> None:
-        """Delete the checkpoint at ``checkpoint_path`` if this run wrote
-        it (its owner's run id matches); leave anything else alone."""
-        assert self.checkpoint_path is not None
+        """Delete the checkpoint at ``run.checkpoint_path`` if this run
+        wrote it (its owner's run id matches); leave anything else alone."""
+        assert run.checkpoint_path is not None
         try:
-            with open(self.checkpoint_path, encoding="utf-8") as fh:
+            with open(run.checkpoint_path, encoding="utf-8") as fh:
                 on_disk = json.load(fh)
             if (on_disk.get("owner") or {}).get("run_id") == run.owner["run_id"]:
-                os.unlink(self.checkpoint_path)
+                os.unlink(run.checkpoint_path)
         except (OSError, ValueError, AttributeError):
             pass
 

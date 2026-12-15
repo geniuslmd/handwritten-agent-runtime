@@ -160,7 +160,11 @@ continues it from a fresh `Agent`, in the same or another process.
   interrupted turn.
 - **Checkpoint paths are checked early.** The constructor raises
   `ValueError` if the checkpoint path is not writable, or if it holds a
-  file that is not a checkpoint (it would be overwritten). A write that
+  file that is not a checkpoint (it would be overwritten). `resume()`
+  checks the path it resumes the same way before claiming it, and
+  writes its later checkpoints there without changing the Agent's own
+  `checkpoint_path`: a later `run()` of that Agent does not write into
+  the resumed run's file. A write that
   still fails mid-run (disk full, permissions changed) stops the run as
   `checkpoint_error`, with a `checkpoint_error` trace event, instead of
   raising after the tool ran. After a tool turn, the run stops before
