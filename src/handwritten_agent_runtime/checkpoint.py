@@ -248,6 +248,42 @@ def set_aside_stale(path: str | Path, run_id: str) -> tuple[Path | None, str | N
     return stale, None
 
 
+def overwrite_refusal(path: str | Path, allowed_run_ids: set[str | None]) -> str | None:
+    """Why the file at ``path`` must not be overwritten by a run, or None.
+
+    A run may replace a checkpoint that one of ``allowed_run_ids`` wrote
+    (its own, or the one it resumed); anything else at ``path`` belongs
+    to someone else: a checkpoint of another run (a paused run waiting
+    for approval would lose its pending calls) or a file that is not a
+    checkpoint at all.
+    """
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"checkpoint path {target} cannot be read ({exc}); refusing to overwrite it"
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        data = None
+    if not (isinstance(data, dict) and data.get("version") == CHECKPOINT_VERSION):
+        return (
+            f"checkpoint path {target} holds a file that is not a "
+            "checkpoint; refusing to overwrite it"
+        )
+    run_id = _owner_run_id(data)
+    if run_id in allowed_run_ids:
+        return None
+    return (
+        f"checkpoint path {target} holds a {data.get('stop_reason')!s} "
+        f"checkpoint of another run (run {run_id}); refusing to overwrite "
+        "it. Resume or delete it, use another path, or pass "
+        "overwrite_checkpoint=True to replace it."
+    )
+
+
 def claim_checkpoint(path: str | Path, loaded: dict[str, Any]) -> Path:
     """Take a checkpoint out of circulation before resuming it.
 
@@ -401,6 +437,7 @@ __all__ = [
     "consumed_copies",
     "load_checkpoint",
     "new_owner",
+    "overwrite_refusal",
     "owner_alive",
     "set_aside_stale",
     "stale_copies",

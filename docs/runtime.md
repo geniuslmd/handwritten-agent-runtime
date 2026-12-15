@@ -153,6 +153,15 @@ continues it from a fresh `Agent`, in the same or another process.
   unrelated process reads as alive; `force=True` overrides that too.
   Paused, `max_steps`, budget and `model_error` checkpoints are written
   when the run stops, so they need no owner check.
+- **A run never overwrites another run's checkpoint.** `run()` raises
+  `CheckpointError` before anything runs when `checkpoint_path`
+  already holds a checkpoint (a paused run waiting for approval would
+  lose its pending calls, and the new run would later delete the
+  file). Every checkpoint write checks again and only replaces a
+  checkpoint this run wrote, or the one it resumed; anything else makes
+  the write fail as `checkpoint_error`. Resume or delete the old
+  checkpoint, use another path, or create the Agent with
+  `overwrite_checkpoint=True` to replace it deliberately.
 - **What is not guaranteed.** A crash *during* a tool turn leaves the
   previous checkpoint: resuming it re-runs the model from before that
   turn, and the model may request (and run) the same calls again.

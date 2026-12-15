@@ -368,3 +368,67 @@ def test_a_failed_stop_checkpoint_leaves_the_last_consistent_one(tmp_path, monke
     resumed = Agent(ScriptedModel(["done"]), _charging_registry(charged)).resume(ckpt)
     assert resumed.stop_reason == "final_answer"
     assert charged == [1]
+
+
+# 7. a fresh run never overwrites another run's checkpoint -----------------
+
+
+def test_a_fresh_run_refuses_a_path_holding_a_paused_checkpoint(tmp_path):
+    sent: list[str] = []
+    ckpt = _paused(tmp_path, sent)
+    before = ckpt.read_bytes()
+    other = Agent(ScriptedModel(["hi"]), _registry(sent), checkpoint_path=ckpt)
+    with pytest.raises(CheckpointError, match="another run"):
+        other.run("unrelated")
+    with pytest.raises(CheckpointError, match="another run"):
+        other.run_events("unrelated")  # refused before the first event
+    assert ckpt.read_bytes() == before
+    # the paused run is intact and still resumes
+    done = Agent(ScriptedModel(["paid"]), _registry(sent)).resume(ckpt, {"p1": True})
+    assert done.stop_reason == "final_answer"
+    assert sent == ["pay 5"]
+
+
+def test_the_same_agent_cannot_start_over_its_own_paused_run(tmp_path):
+    sent: list[str] = []
+    ckpt = tmp_path / "cp.json"
+    pay = {"tool_calls": [{"id": "p1", "name": "pay", "arguments": {"amount": 5}}]}
+    agent = Agent(ScriptedModel([pay, "hi"]), _registry(sent), checkpoint_path=ckpt)
+    assert agent.run("pay").stop_reason == "awaiting_approval"
+    with pytest.raises(CheckpointError, match="another run"):
+        agent.run("something else")
+    assert json.loads(ckpt.read_text(encoding="utf-8"))["pending_calls"][0]["id"] == "p1"
+
+
+def test_overwrite_checkpoint_allows_replacing_it(tmp_path):
+    sent: list[str] = []
+    ckpt = _paused(tmp_path, sent)
+    agent = Agent(
+        ScriptedModel(["hi"]), _registry(sent), checkpoint_path=ckpt,
+        overwrite_checkpoint=True,
+    )
+    assert agent.run("unrelated").stop_reason == "final_answer"
+
+
+def test_a_checkpoint_that_appears_mid_run_is_not_overwritten(tmp_path):
+    sent: list[str] = []
+    (tmp_path / "a").mkdir()
+    paused = _paused(tmp_path / "a", sent)
+    ckpt = tmp_path / "cp.json"
+    foreign = paused.read_bytes()
+
+    class Racer:
+        calls = 0
+
+        def complete(self, messages, tools):
+            self.calls += 1
+            if self.calls == 1:
+                ckpt.write_bytes(foreign)  # another run's checkpoint lands here
+                return ModelResponse(tool_calls=[ToolCall("1", "send", {"to": "a"})])
+            return ModelResponse(content="done")
+
+    result = Agent(Racer(), _registry(sent), checkpoint_path=ckpt).run("x")
+    assert result.stop_reason == "checkpoint_error"
+    assert ckpt.read_bytes() == foreign
+    assert result.stale_checkpoint is None  # not this run's file
+    assert any("another run" in e.detail for e in result.trace)

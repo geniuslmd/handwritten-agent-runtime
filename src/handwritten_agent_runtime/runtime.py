@@ -105,6 +105,7 @@ from .checkpoint import (
     claim_checkpoint,
     load_checkpoint,
     new_owner,
+    overwrite_refusal,
     owner_alive,
     set_aside_stale,
     validate_checkpoint,
@@ -335,6 +336,9 @@ class _RunState:
     # where this run writes checkpoints (None: checkpointing off); a
     # resume writes to the path it resumed, without touching the Agent
     checkpoint_path: str | None = None
+    # run ids whose checkpoint at checkpoint_path this run may replace,
+    # besides its own: the run it resumed
+    adopted_run_ids: set[str | None] = field(default_factory=set)
     # set aside or left behind by a failed post-turn checkpoint
     stale_checkpoint: str | None = None
 
@@ -417,6 +421,7 @@ class Agent:
         output_validation_retries: int = 2,
         is_transient_error: Callable[[BaseException], bool] = is_transient_model_error,
         tool_concurrency: str = "read_only",
+        overwrite_checkpoint: bool = False,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be >= 1")
@@ -431,6 +436,7 @@ class Agent:
         self.checkpoint_path = (
             str(checkpoint_path) if checkpoint_path is not None else None
         )
+        self.overwrite_checkpoint = overwrite_checkpoint
         self.output_validation_retries = output_validation_retries
         self.is_transient_error = is_transient_error
         self._executor = ToolExecutor(
@@ -496,8 +502,19 @@ class Agent:
         options: RunOptions | None = None,
         **overrides: Any,
     ) -> Iterator[RunEvent]:
-        """Run the loop, yielding structured events as they happen."""
+        """Run the loop, yielding structured events as they happen.
+
+        Raises :class:`CheckpointError` at once, before anything runs,
+        when ``checkpoint_path`` already holds a checkpoint (of an
+        earlier or another run: a fresh run would overwrite it, losing
+        a paused run's pending calls) or any other file, unless the
+        Agent was created with ``overwrite_checkpoint=True``.
+        """
         opts = RunOptions.merge(options, overrides)
+        if self.checkpoint_path is not None and not self.overwrite_checkpoint:
+            refusal = overwrite_refusal(self.checkpoint_path, set())
+            if refusal is not None:
+                raise CheckpointError(refusal)
         return self._run_events(user_text, system_prompt, opts)
 
     def resume(
@@ -648,6 +665,7 @@ class Agent:
         # is left alone, so a later run() of this Agent does not write
         # here.
         check_checkpoint_path(checkpoint_path)
+        previous = data.get("owner")
         pending = [
             ToolCall(
                 id=c["id"], name=c["name"], arguments=c.get("arguments", {})
@@ -665,6 +683,9 @@ class Agent:
             opts=opts,
             owner=owner,
             checkpoint_path=str(checkpoint_path),
+            adopted_run_ids={
+                previous.get("run_id") if isinstance(previous, dict) else None
+            },
         )
 
         unknown = sorted(set(decisions) - {c.id for c in pending})
@@ -1359,7 +1380,10 @@ class Agent:
         """Serialize the full run state to ``run.checkpoint_path``;
         returns an error text if it could not be written.
 
-        No-op when checkpointing is not configured. The format is plain
+        No-op when checkpointing is not configured. A file at the path
+        that this run (or the run it resumed) did not write is never
+        replaced, unless ``overwrite_checkpoint`` is set: the write
+        fails instead. The format is plain
         JSON: messages and trace spans use the same dict shapes as
         :meth:`Message.to_dict` and :meth:`TraceEvent.to_span`, so a
         checkpoint round-trips exactly. The usage block is additive:
@@ -1368,6 +1392,12 @@ class Agent:
         """
         if run.checkpoint_path is None:
             return None
+        if not self.overwrite_checkpoint:
+            refusal = overwrite_refusal(
+                run.checkpoint_path, {run.owner["run_id"]} | run.adopted_run_ids
+            )
+            if refusal is not None:
+                return refusal
         messages, trace, usage = run.messages, run.trace, run.usage
         payload: dict[str, Any] = {
             "version": CHECKPOINT_VERSION,
