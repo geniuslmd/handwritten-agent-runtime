@@ -82,6 +82,30 @@ def test_concurrent_resumes_execute_the_call_once(tmp_path):
     assert sorted(outcomes) == ["final_answer", "refused", "refused", "refused"]
 
 
+def test_a_checkpoint_claimed_during_the_path_check_is_refused_cleanly(
+    tmp_path, monkeypatch
+):
+    """Another resume claims the file between loading and the path
+    check: that is "already resumed", not "not a checkpoint"."""
+    paid: list[int] = []
+    ckpt = _paused(tmp_path, paid)
+    real_read_text = Path.read_text
+    reads = {"n": 0}
+
+    def racing_read_text(self, *args, **kwargs):
+        if self == ckpt:
+            reads["n"] += 1
+            if reads["n"] == 2:  # the path check, right after loading
+                self.rename(self.with_name(self.name + ".consumed-race"))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", racing_read_text)
+    agent = Agent(model=ScriptedModel(["done"]), registry=_registry(paid))
+    with pytest.raises(CheckpointError, match="already resumed"):
+        agent.resume(ckpt, {"c1": True})
+    assert paid == []
+
+
 def test_bad_decisions_do_not_consume_the_checkpoint(tmp_path):
     paid: list[int] = []
     ckpt = _paused(tmp_path, paid)

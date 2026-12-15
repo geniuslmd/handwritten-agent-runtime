@@ -7,6 +7,7 @@ import glob
 import json
 import os
 import socket
+import stat
 import tempfile
 import time
 import uuid
@@ -279,13 +280,20 @@ def check_checkpoint_path(path: str | Path) -> None:
     """Fail early (``ValueError``) when checkpoints cannot be written to
     ``path``: its nearest existing ancestor is not a writable directory,
     or ``path`` holds a file that is not a checkpoint, which the run
-    would overwrite."""
+    would overwrite. A file that disappears while it is checked (another
+    resume claimed it) counts as absent: the claim reports it."""
     target = Path(path)
-    if target.exists():
-        if not target.is_file():
+    try:
+        mode: int | None = target.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        mode = None  # absent; the directory check below still applies
+    if mode is not None:
+        if not stat.S_ISREG(mode):
             raise ValueError(f"checkpoint path {target} is not a file")
         try:
             data = json.loads(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {"version": CHECKPOINT_VERSION}  # gone: nothing to overwrite
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             data = None
         if not (isinstance(data, dict) and data.get("version") == CHECKPOINT_VERSION):
