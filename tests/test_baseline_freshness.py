@@ -37,8 +37,11 @@ def test_the_committed_baseline_matches_the_current_grading_code(baseline):
     )
 
 
-def test_the_live_baseline_records_the_commit_it_was_measured_at():
-    data = json.loads((ROOT / "eval" / "baseline.json").read_text(encoding="utf-8"))
+@pytest.mark.parametrize(
+    "baseline", ["eval/baseline.json", "eval/scripted/baseline.json"]
+)
+def test_the_committed_baseline_records_the_commit_it_was_measured_at(baseline):
+    data = json.loads((ROOT / baseline).read_text(encoding="utf-8"))
     assert re.fullmatch(r"[0-9a-f]{40}", data["measured_at_commit"])
     assert data["measured_tree_dirty"] in (True, False, None)
 
