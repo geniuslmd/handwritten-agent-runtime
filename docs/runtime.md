@@ -161,7 +161,10 @@ continues it from a fresh `Agent`, in the same or another process.
   checkpoint this run wrote, or the one it resumed; anything else makes
   the write fail as `checkpoint_error`. Resume or delete the old
   checkpoint, use another path, or create the Agent with
-  `overwrite_checkpoint=True` to replace it deliberately.
+  `overwrite_checkpoint=True` to replace it deliberately. This also
+  applies to the same `Agent`: a second `run()` on a path where an
+  earlier run stopped (for example at `max_steps`) is refused, because
+  that checkpoint belongs to the earlier run.
 - **What is not guaranteed.** A crash *during* a tool turn leaves the
   previous checkpoint: resuming it re-runs the model from before that
   turn, and the model may request (and run) the same calls again.

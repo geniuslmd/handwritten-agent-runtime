@@ -277,9 +277,9 @@ def overwrite_refusal(path: str | Path, allowed_run_ids: set[str | None]) -> str
     if run_id in allowed_run_ids:
         return None
     return (
-        f"checkpoint path {target} holds a {data.get('stop_reason')!s} "
-        f"checkpoint of another run (run {run_id}); refusing to overwrite "
-        "it. Resume or delete it, use another path, or pass "
+        f"checkpoint path {target} holds a checkpoint "
+        f"(stop_reason={data.get('stop_reason')!s}) of another run "
+        f"(run {run_id}); refusing to overwrite it. Resume or delete it, use another path, or pass "
         "overwrite_checkpoint=True to replace it."
     )
 
